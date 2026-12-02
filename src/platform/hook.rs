@@ -1,0 +1,608 @@
+//! Low-level Win32 keyboard hook (`WH_KEYBOARD_LL`), hotkey matching, and Shift-tap detection.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+use crate::models::HotkeyBinding;
+use crate::platform::HookEvent;
+
+pub const MOD_ALT: u32 = 0x0001;
+pub const MOD_CONTROL: u32 = 0x0002;
+pub const MOD_SHIFT: u32 = 0x0004;
+pub const MOD_WIN: u32 = 0x0008;
+
+/// Stored hotkey bindings checked by the low-level hook.
+#[derive(Debug, Clone, Default)]
+pub struct HotkeySet {
+    pub last_word: Option<HotkeyBinding>,
+    pub selection: Option<HotkeyBinding>,
+    pub toggle_pause: Option<HotkeyBinding>,
+    pub switch_layout: Option<HotkeyBinding>,
+    pub undo_last: Option<HotkeyBinding>,
+}
+
+/// Tracks clean Shift taps (pressed and released without another key in between).
+#[derive(Debug, Default)]
+pub struct ShiftTapDetector {
+    shift_down: bool,
+    pressed_alone: bool,
+    last_tap: Option<Instant>,
+}
+
+impl ShiftTapDetector {
+    /// Records a key-down event; returns `true` if it is a Shift key.
+    pub fn on_key_down(&mut self, vk_code: u32) -> bool {
+        if is_shift_vk(vk_code) {
+            if !self.shift_down {
+                self.shift_down = true;
+                self.pressed_alone = true;
+            }
+            true
+        } else {
+            self.pressed_alone = false;
+            false
+        }
+    }
+
+    /// Records a key-up event; returns `Some(is_double_tap)` when a clean Shift tap completes.
+    pub fn on_key_up(
+        &mut self,
+        vk_code: u32,
+        now: Instant,
+        double_window: Duration,
+    ) -> Option<bool> {
+        if !is_shift_vk(vk_code) {
+            return None;
+        }
+        self.shift_down = false;
+        if !self.pressed_alone {
+            return None;
+        }
+        self.pressed_alone = false;
+        let is_double = self
+            .last_tap
+            .is_some_and(|prev| now.saturating_duration_since(prev) <= double_window);
+        self.last_tap = if is_double { None } else { Some(now) };
+        Some(is_double)
+    }
+}
+
+/// Tracks `Space + Backspace` chord state (`VK_SPACE` held while `VK_BACK` is pressed).
+#[derive(Debug, Default)]
+pub struct SpaceBackspaceDetector {
+    space_held: bool,
+}
+
+impl SpaceBackspaceDetector {
+    /// Returns `true` if `space_held` is currently active.
+    #[must_use]
+    pub const fn is_space_held(&self) -> bool {
+        self.space_held
+    }
+
+    /// Clears `space_held` (e.g., on focus/hotkey/modifier reset).
+    pub const fn reset(&mut self) {
+        self.space_held = false;
+    }
+
+    /// Records a key-down event; returns `true` when `Space + Backspace` triggers and `VK_BACK` should be swallowed.
+    pub const fn on_key_down(&mut self, vk_code: u32, mods: u32, enabled: bool) -> bool {
+        if (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0 {
+            self.space_held = false;
+            return false;
+        }
+        if vk_code == VK_SPACE.0 as u32 {
+            self.space_held = true;
+            return false;
+        }
+        if vk_code == VK_BACK.0 as u32 {
+            return enabled && self.space_held;
+        }
+        if vk_code == VK_TAB.0 as u32
+            || vk_code == VK_ESCAPE.0 as u32
+            || vk_code == VK_LWIN.0 as u32
+            || vk_code == VK_RWIN.0 as u32
+        {
+            self.space_held = false;
+        }
+        false
+    }
+
+    /// Records a key-up event, clearing `space_held` when `Space` or command modifiers are released.
+    pub const fn on_key_up(&mut self, vk_code: u32) {
+        if vk_code == VK_SPACE.0 as u32 || is_command_modifier_vk(vk_code) {
+            self.space_held = false;
+        }
+    }
+}
+
+const fn is_command_modifier_vk(vk_code: u32) -> bool {
+    vk_code == VK_CONTROL.0 as u32
+        || vk_code == VK_LCONTROL.0 as u32
+        || vk_code == VK_RCONTROL.0 as u32
+        || vk_code == VK_MENU.0 as u32
+        || vk_code == VK_LMENU.0 as u32
+        || vk_code == VK_RMENU.0 as u32
+        || vk_code == VK_LWIN.0 as u32
+        || vk_code == VK_RWIN.0 as u32
+}
+
+/// Returns `true` if `vk_code` is any Shift virtual key.
+#[must_use]
+pub const fn is_shift_vk(vk_code: u32) -> bool {
+    vk_code == VK_SHIFT.0 as u32 || vk_code == VK_LSHIFT.0 as u32 || vk_code == VK_RSHIFT.0 as u32
+}
+
+/// Returns `true` when `(vk_code, modifiers)` matches `binding`.
+#[must_use]
+pub const fn matches_hotkey(binding: &HotkeyBinding, vk_code: u32, modifiers: u32) -> bool {
+    binding.vk_code == vk_code && binding.modifiers == modifiers
+}
+
+/// Returns `true` when `Shift + Backspace` should swallow `VK_BACK` and convert the last word.
+#[must_use]
+pub const fn should_trigger_shift_backspace(vk_code: u32, mods: u32, enabled: bool) -> bool {
+    enabled && vk_code == VK_BACK.0 as u32 && mods == MOD_SHIFT
+}
+
+#[derive(Default)]
+pub struct HookShared {
+    pub hotkeys: Mutex<HotkeySet>,
+    pub sender: Mutex<Option<mpsc::Sender<HookEvent>>>,
+    pub space_backspace_enabled: AtomicBool,
+    pub shift_backspace_enabled: AtomicBool,
+    shift_tap: Mutex<ShiftTapDetector>,
+    space_backspace: Mutex<SpaceBackspaceDetector>,
+}
+
+impl HookShared {
+    #[must_use]
+    pub fn new(hotkeys: HotkeySet, sender: Option<mpsc::Sender<HookEvent>>) -> Self {
+        Self {
+            hotkeys: Mutex::new(hotkeys),
+            sender: Mutex::new(sender),
+            space_backspace_enabled: AtomicBool::new(true),
+            shift_backspace_enabled: AtomicBool::new(true),
+            shift_tap: Mutex::new(ShiftTapDetector::default()),
+            space_backspace: Mutex::new(SpaceBackspaceDetector::default()),
+        }
+    }
+
+    fn emit(&self, event: HookEvent) {
+        let sender = self
+            .sender
+            .lock()
+            .expect("hook sender mutex poisoned")
+            .clone();
+        if let Some(tx) = sender {
+            let _ = tx.send(event);
+        }
+    }
+}
+
+static ACTIVE_HOOK: Mutex<Option<Arc<HookShared>>> = Mutex::new(None);
+
+/// Running hook thread handle for clean `WM_QUIT` shutdown.
+#[derive(Debug)]
+pub struct HookThread {
+    thread_id: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl HookThread {
+    /// Spawns the dedicated message-loop thread and installs `WH_KEYBOARD_LL`.
+    pub fn start(shared: Arc<HookShared>) -> Result<Self> {
+        {
+            let mut active = ACTIVE_HOOK.lock().expect("active hook mutex poisoned");
+            *active = Some(shared);
+        }
+
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
+        let join = thread::Builder::new()
+            .name(String::from("rightlang-kbd-hook"))
+            .spawn(move || hook_thread_main(&ready_tx))
+            .context("failed to spawn keyboard hook thread")?;
+
+        match ready_rx.recv() {
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
+                join: Some(join),
+            }),
+            Ok(Err(err)) => {
+                let _ = join.join();
+                *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+                Err(err)
+            }
+            Err(_) => {
+                let _ = join.join();
+                *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+                bail!("keyboard hook thread exited before reporting readiness")
+            }
+        }
+    }
+
+    /// Signals `WM_QUIT` to the hook thread and waits for it to exit.
+    pub fn stop(&mut self) {
+        if let Some(join) = self.join.take() {
+            // SAFETY: `self.thread_id` is the Win32 thread ID running `GetMessageW`.
+            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let _ = join.join();
+        }
+        *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+    }
+}
+
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn hook_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    let tid = unsafe { GetCurrentThreadId() };
+
+    // SAFETY: `ll_keyboard_proc` has the exact `HOOKPROC` signature and `dwThreadId = 0` installs globally.
+    let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) } {
+        Ok(hhook) => {
+            let _ = ready_tx.send(Ok(tid));
+            hhook
+        }
+        Err(err) => {
+            let _ = ready_tx.send(Err(
+                anyhow::Error::from(err).context("SetWindowsHookExW failed")
+            ));
+            return;
+        }
+    };
+
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid out-pointer; `GetMessageW` blocks until a message or `WM_QUIT`.
+    while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was initialized by `GetMessageW`.
+        unsafe {
+            let _ = TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
+        }
+    }
+
+    // SAFETY: `hook` was returned by `SetWindowsHookExW` and has not been unhooked yet.
+    let _ = unsafe { UnhookWindowsHookEx(hook) };
+}
+
+fn is_vk_down(vk: i32) -> bool {
+    // SAFETY: `GetAsyncKeyState` accepts any virtual key code.
+    (unsafe { GetAsyncKeyState(vk) }.cast_unsigned() & 0x8000) != 0
+}
+
+fn current_modifiers() -> u32 {
+    let mut mask = 0;
+    if is_vk_down(i32::from(VK_MENU.0)) {
+        mask |= MOD_ALT;
+    }
+    if is_vk_down(i32::from(VK_CONTROL.0)) {
+        mask |= MOD_CONTROL;
+    }
+    if is_vk_down(i32::from(VK_SHIFT.0)) {
+        mask |= MOD_SHIFT;
+    }
+    if is_vk_down(i32::from(VK_LWIN.0)) || is_vk_down(i32::from(VK_RWIN.0)) {
+        mask |= MOD_WIN;
+    }
+    mask
+}
+
+fn translate_vk_to_char(vk_code: u32, scan_code: u32, shift_down: bool) -> Option<char> {
+    let mut state = [0u8; 256];
+    if shift_down {
+        state[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    // SAFETY: `GetKeyState` is safe for any virtual key code.
+    if (unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 0x0001) != 0 {
+        state[usize::from(VK_CAPITAL.0)] = 0x01;
+    }
+
+    // SAFETY: `GetForegroundWindow` and `GetWindowThreadProcessId` are safe to query.
+    let hwnd = unsafe { GetForegroundWindow() };
+    let tid = if hwnd.is_invalid() || hwnd.0.is_null() {
+        0
+    } else {
+        // SAFETY: `hwnd` is non-null.
+        unsafe { GetWindowThreadProcessId(hwnd, None) }
+    };
+    // SAFETY: `GetKeyboardLayout` accepts `0` or a valid thread ID.
+    let hkl = unsafe { GetKeyboardLayout(tid) };
+
+    let mut buf = [0u16; 8];
+    // Flag `0x4` (Win10 1607+) avoids mutating the active keyboard dead-key state.
+    // SAFETY: `state` is 256 bytes and `buf` is a writable UTF-16 buffer.
+    let count = unsafe { ToUnicodeEx(vk_code, scan_code, &state, &mut buf, 0x4, Some(hkl)) };
+    if count == 1 {
+        char::from_u32(u32::from(buf[0]))
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code < 0 {
+        // SAFETY: Forwarding negative hook codes to `CallNextHookEx` is required by Win32.
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+
+    // SAFETY: When `code >= 0` in `WH_KEYBOARD_LL`, `lparam` points to a valid `KBDLLHOOKSTRUCT`.
+    let kbd = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+
+    // Ignore events injected by `SendInput` (e.g. our own text replacements).
+    if (kbd.flags.0 & LLKHF_INJECTED.0) != 0 {
+        // SAFETY: Forwarding untouched event to the next hook.
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+
+    let shared = ACTIVE_HOOK
+        .lock()
+        .expect("active hook mutex poisoned")
+        .clone();
+
+    if let Some(shared) = shared {
+        let msg = u32::try_from(wparam.0).unwrap_or(0);
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            let is_shift = shared
+                .shift_tap
+                .lock()
+                .expect("shift tap mutex poisoned")
+                .on_key_down(kbd.vkCode);
+
+            if !is_shift {
+                let mods = current_modifiers();
+                let matched_hotkey = {
+                    let hk = shared.hotkeys.lock().expect("hotkeys mutex poisoned");
+                    [
+                        hk.last_word.as_ref(),
+                        hk.selection.as_ref(),
+                        hk.toggle_pause.as_ref(),
+                        hk.switch_layout.as_ref(),
+                        hk.undo_last.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|b| matches_hotkey(b, kbd.vkCode, mods))
+                };
+
+                if matched_hotkey {
+                    shared
+                        .space_backspace
+                        .lock()
+                        .expect("space_backspace mutex poisoned")
+                        .reset();
+                    shared.emit(HookEvent::HotkeyPressed {
+                        vk_code: kbd.vkCode,
+                        modifiers: mods,
+                    });
+                    return LRESULT(1);
+                }
+
+                let space_bs_enabled = shared.space_backspace_enabled.load(Ordering::Relaxed);
+                let trigger_space_bs = shared
+                    .space_backspace
+                    .lock()
+                    .expect("space_backspace mutex poisoned")
+                    .on_key_down(kbd.vkCode, mods, space_bs_enabled);
+                if trigger_space_bs {
+                    shared.emit(HookEvent::SpaceBackspace);
+                    return LRESULT(1);
+                }
+
+                let shift_bs_enabled = shared.shift_backspace_enabled.load(Ordering::Relaxed);
+                if should_trigger_shift_backspace(kbd.vkCode, mods, shift_bs_enabled) {
+                    shared
+                        .space_backspace
+                        .lock()
+                        .expect("space_backspace mutex poisoned")
+                        .reset();
+                    shared.emit(HookEvent::ShiftBackspace);
+                    return LRESULT(1);
+                }
+
+                let shift_down = (mods & MOD_SHIFT) != 0;
+                let has_command_mod = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
+                let ch = if has_command_mod {
+                    None
+                } else {
+                    translate_vk_to_char(kbd.vkCode, kbd.scanCode, shift_down)
+                };
+                shared.emit(HookEvent::KeyDown {
+                    vk_code: kbd.vkCode,
+                    ch,
+                    shift_down,
+                });
+            }
+        } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+            shared
+                .space_backspace
+                .lock()
+                .expect("space_backspace mutex poisoned")
+                .on_key_up(kbd.vkCode);
+            let tapped = shared
+                .shift_tap
+                .lock()
+                .expect("shift tap mutex poisoned")
+                .on_key_up(kbd.vkCode, Instant::now(), Duration::from_millis(350));
+            if tapped.is_some() {
+                shared.emit(HookEvent::ShiftTap);
+            }
+        }
+    }
+
+    // SAFETY: Passing hook event to the next hook in the chain.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_matching_checks_vk_and_modifiers() {
+        let binding = HotkeyBinding {
+            modifiers: MOD_ALT | MOD_SHIFT,
+            vk_code: 0x52,
+            display: String::from("Alt+Shift+R"),
+        };
+        assert!(matches_hotkey(&binding, 0x52, MOD_ALT | MOD_SHIFT));
+        assert!(!matches_hotkey(&binding, 0x52, MOD_CONTROL | MOD_SHIFT));
+        assert!(!matches_hotkey(&binding, 0x53, MOD_ALT | MOD_SHIFT));
+    }
+
+    #[test]
+    fn hotkey_matching_supports_pause_shift_pause_space_and_ctrl_alt_p() {
+        let pause = HotkeyBinding {
+            modifiers: 0,
+            vk_code: 0x13,
+            display: String::from("Pause"),
+        };
+        let shift_pause = HotkeyBinding {
+            modifiers: MOD_SHIFT,
+            vk_code: 0x13,
+            display: String::from("Shift+Pause"),
+        };
+        let ctrl_shift_space = HotkeyBinding {
+            modifiers: MOD_CONTROL | MOD_SHIFT,
+            vk_code: 0x20,
+            display: String::from("Ctrl+Shift+Space"),
+        };
+        let ctrl_alt_p = HotkeyBinding {
+            modifiers: MOD_CONTROL | MOD_ALT,
+            vk_code: 0x50,
+            display: String::from("Ctrl+Alt+P"),
+        };
+
+        assert!(matches_hotkey(&pause, 0x13, 0));
+        assert!(!matches_hotkey(&pause, 0x13, MOD_SHIFT));
+
+        assert!(matches_hotkey(&shift_pause, 0x13, MOD_SHIFT));
+        assert!(!matches_hotkey(&shift_pause, 0x13, 0));
+
+        assert!(matches_hotkey(
+            &ctrl_shift_space,
+            0x20,
+            MOD_CONTROL | MOD_SHIFT
+        ));
+        assert!(!matches_hotkey(&ctrl_shift_space, 0x20, MOD_CONTROL));
+
+        assert!(matches_hotkey(&ctrl_alt_p, 0x50, MOD_CONTROL | MOD_ALT));
+        assert!(!matches_hotkey(&ctrl_alt_p, 0x50, MOD_ALT | MOD_SHIFT));
+    }
+
+    #[test]
+    fn shift_tap_detector_distinguishes_clean_tap_from_chord() {
+        let mut detector = ShiftTapDetector::default();
+        let t0 = Instant::now();
+        let win = Duration::from_millis(350);
+
+        // Clean first Shift tap -> Some(false)
+        assert!(detector.on_key_down(u32::from(VK_LSHIFT.0)));
+        assert_eq!(
+            detector.on_key_up(u32::from(VK_LSHIFT.0), t0, win),
+            Some(false)
+        );
+
+        // Second Shift tap within window -> Some(true)
+        assert!(detector.on_key_down(u32::from(VK_RSHIFT.0)));
+        assert_eq!(
+            detector.on_key_up(u32::from(VK_RSHIFT.0), t0 + Duration::from_millis(120), win),
+            Some(true)
+        );
+
+        // Shift + 'A' chord -> None
+        assert!(detector.on_key_down(u32::from(VK_LSHIFT.0)));
+        assert!(!detector.on_key_down(0x41));
+        assert_eq!(
+            detector.on_key_up(u32::from(VK_LSHIFT.0), t0 + Duration::from_millis(200), win),
+            None
+        );
+    }
+
+    #[test]
+    fn space_backspace_detector_tracks_chord_and_release_state_machine() {
+        let mut detector = SpaceBackspaceDetector::default();
+        let vk_space = u32::from(VK_SPACE.0);
+        let vk_back = u32::from(VK_BACK.0);
+
+        // Space held + Backspace -> triggers chord.
+        assert!(!detector.on_key_down(vk_space, 0, true));
+        assert!(detector.is_space_held());
+        assert!(detector.on_key_down(vk_back, 0, true));
+
+        // Releasing Space clears space_held; subsequent Backspace must NOT trigger.
+        detector.on_key_up(vk_space);
+        assert!(!detector.is_space_held());
+        assert!(!detector.on_key_down(vk_back, 0, true));
+
+        // Disabled setting never triggers chord even while Space is held.
+        assert!(!detector.on_key_down(vk_space, 0, false));
+        assert!(detector.is_space_held());
+        assert!(!detector.on_key_down(vk_back, 0, false));
+        detector.on_key_up(vk_space);
+
+        // Modifier / focus reset clears space_held.
+        assert!(!detector.on_key_down(vk_space, 0, true));
+        assert!(detector.is_space_held());
+        assert!(!detector.on_key_down(u32::from(VK_TAB.0), 0, true));
+        assert!(!detector.is_space_held());
+        assert!(!detector.on_key_down(vk_back, 0, true));
+
+        // Command modifier held with Space clears space_held.
+        assert!(!detector.on_key_down(vk_space, MOD_CONTROL, true));
+        assert!(!detector.is_space_held());
+        assert!(!detector.on_key_down(vk_back, 0, true));
+    }
+
+    #[test]
+    fn shift_backspace_trigger_requires_shift_only_and_enabled() {
+        let vk_back = u32::from(VK_BACK.0);
+
+        // Shift + Backspace when enabled -> triggers.
+        assert!(should_trigger_shift_backspace(vk_back, MOD_SHIFT, true));
+
+        // Disabled -> never triggers.
+        assert!(!should_trigger_shift_backspace(vk_back, MOD_SHIFT, false));
+
+        // Extra modifiers (Ctrl, Alt, Win) -> must NOT trigger.
+        assert!(!should_trigger_shift_backspace(
+            vk_back,
+            MOD_SHIFT | MOD_CONTROL,
+            true
+        ));
+        assert!(!should_trigger_shift_backspace(
+            vk_back,
+            MOD_SHIFT | MOD_ALT,
+            true
+        ));
+        assert!(!should_trigger_shift_backspace(
+            vk_back,
+            MOD_SHIFT | MOD_WIN,
+            true
+        ));
+
+        // Plain Backspace or other key with Shift -> must NOT trigger.
+        assert!(!should_trigger_shift_backspace(vk_back, 0, true));
+        assert!(!should_trigger_shift_backspace(0x41, MOD_SHIFT, true));
+    }
+}

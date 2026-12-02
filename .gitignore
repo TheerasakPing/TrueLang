@@ -1,0 +1,16 @@
+# Build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Test & evidence artifacts
+evidence/
+RightLang_Test_Report.pdf
+
+# Temp & IDE files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
