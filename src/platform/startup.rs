@@ -9,7 +9,7 @@ use windows::Win32::System::Registry::{
 use windows::core::{PCWSTR, w};
 
 const RUN_KEY_PATH: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE_NAME: PCWSTR = w!("RightLang");
+const VALUE_NAME: PCWSTR = w!("TrueLang");
 
 /// RAII wrapper that closes an open [`HKEY`] when dropped.
 struct RegKeyGuard(HKEY);
@@ -39,7 +39,7 @@ pub fn encode_reg_sz(value: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Enables or disables launching `RightLang` on Windows startup.
+/// Enables or disables launching `TrueLang` on Windows startup.
 pub fn set_launch_on_startup(enabled: bool) -> Result<()> {
     let mut hkey = HKEY::default();
     // SAFETY: `RUN_KEY_PATH` is a static null-terminated UTF-16 string and `hkey` is a valid out-ptr.
@@ -68,13 +68,13 @@ pub fn set_launch_on_startup(enabled: bool) -> Result<()> {
         // SAFETY: `hkey` is open with `KEY_SET_VALUE`, `VALUE_NAME` is static UTF-16, and `bytes` is valid `REG_SZ`.
         unsafe { RegSetValueExW(hkey, VALUE_NAME, Some(0), REG_SZ, Some(&bytes)) }
             .ok()
-            .context("failed to write RightLang startup registry value")?;
+            .context("failed to write TrueLang startup registry value")?;
     } else {
         // SAFETY: `hkey` is open with `KEY_SET_VALUE` and `VALUE_NAME` is static UTF-16.
         let del = unsafe { RegDeleteValueW(hkey, VALUE_NAME) };
         if del != ERROR_SUCCESS && del != ERROR_FILE_NOT_FOUND {
             del.ok()
-                .context("failed to delete RightLang startup registry value")?;
+                .context("failed to delete TrueLang startup registry value")?;
         }
     }
 
@@ -88,8 +88,8 @@ mod tests {
     #[test]
     fn formats_quoted_startup_command() {
         assert_eq!(
-            format_startup_command(r"C:\Program Files\RightLang\rightlang.exe"),
-            r#""C:\Program Files\RightLang\rightlang.exe""#
+            format_startup_command(r"C:\Program Files\TrueLang\truelang.exe"),
+            r#""C:\Program Files\TrueLang\truelang.exe""#
         );
     }
 

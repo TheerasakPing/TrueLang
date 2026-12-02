@@ -44,7 +44,7 @@ impl ExportBundle {
     }
 }
 
-/// Filesystem locations for `RightLang` state.
+/// Filesystem locations for `TrueLang` state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoragePaths {
     pub config_file: PathBuf,
@@ -62,12 +62,12 @@ impl StoragePaths {
         }
     }
 
-    /// Resolves default per-user storage paths under `%APPDATA%\RightLang` (or `.\RightLang` fallback).
+    /// Resolves default per-user storage paths under `%APPDATA%\TrueLang` (or `.\TrueLang` fallback).
     #[must_use]
     pub fn resolve_default() -> Self {
         let base = std::env::var_os("APPDATA")
             .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("RightLang");
+            .join("TrueLang");
         Self::new(base)
     }
 }
@@ -287,7 +287,7 @@ mod tests {
     fn temp_test_dir(name: &str) -> PathBuf {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "rightlang_storage_test_{name}_{}_{seq}",
+            "truelang_storage_test_{name}_{}_{seq}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -347,7 +347,7 @@ mod tests {
             enabled: true,
         });
         cfg.dictionary.push(DictionaryEntry {
-            trigger: String::from("rightlang"),
+            trigger: String::from("truelang"),
             replacement: None,
             kind: DictionaryKind::Ignore,
             enabled: true,

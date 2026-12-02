@@ -10,10 +10,10 @@ use crate::ui::components::{
 use crate::ui::i18n::t as tr;
 use crate::ui::pages::overview::source_pill_meta;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{HistoryFilter, RightLangView};
+use crate::ui::{HistoryFilter, TrueLangView};
 
 /// Renders the History page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     let filtered: Vec<&CorrectionEvent> = view
         .stats
         .recent_history
@@ -41,10 +41,10 @@ pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangVi
 }
 
 fn render_filter_bar(
-    view: &RightLangView,
+    view: &TrueLangView,
     match_count: usize,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let filters = [
@@ -93,10 +93,10 @@ fn render_filter_bar(
 }
 
 fn render_history_table(
-    view: &RightLangView,
+    view: &TrueLangView,
     events: &[&CorrectionEvent],
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let mut card = telemetry_card(t).flex().flex_col().overflow_hidden();
@@ -147,10 +147,10 @@ fn render_history_table(
 }
 
 fn render_history_row(
-    view: &RightLangView,
+    view: &TrueLangView,
     ev: &CorrectionEvent,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let (badge_label, badge_tone) = source_pill_meta(ev.source, ev.undone, lang);

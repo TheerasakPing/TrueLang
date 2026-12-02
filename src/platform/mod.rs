@@ -85,7 +85,7 @@ pub trait PlatformAdapter: Send + Sync {
     /// Reads currently selected text (via clipboard round-trip) and replaces it.
     fn replace_selection(&self, transform: &dyn Fn(&str) -> String) -> Result<Option<String>>;
 
-    /// Enables or disables launching `RightLang` on Windows startup.
+    /// Enables or disables launching `TrueLang` on Windows startup.
     fn set_launch_on_startup(&self, enabled: bool) -> Result<()>;
 
     /// Hides the application's main window to the system tray.

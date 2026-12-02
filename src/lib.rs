@@ -1,4 +1,4 @@
-//! `RightLang` library root exposing shared models and subsystem boundaries.
+//! `TrueLang` library root exposing shared models and subsystem boundaries.
 
 pub mod engine;
 pub mod models;

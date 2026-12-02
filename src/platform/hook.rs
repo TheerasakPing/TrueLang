@@ -215,7 +215,7 @@ impl HookThread {
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
         let join = thread::Builder::new()
-            .name(String::from("rightlang-kbd-hook"))
+            .name(String::from("truelang-kbd-hook"))
             .spawn(move || hook_thread_main(&ready_tx))
             .context("failed to spawn keyboard hook thread")?;
 

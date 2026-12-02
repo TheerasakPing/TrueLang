@@ -4382,19 +4382,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rightlang"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "gpui",
- "serde",
- "serde_json",
- "windows 0.101.0",
- "winresource",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5683,6 +5670,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "truelang"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+ "winresource",
 ]
 
 [[package]]

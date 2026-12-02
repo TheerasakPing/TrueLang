@@ -12,7 +12,7 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{ActiveInput, RightLangView};
+use crate::ui::{ActiveInput, TrueLangView};
 
 const SAMPLES: [(&str, &str); 3] = [("l;ylfu", "สวัสดี"), ("้ำสสน", "hello"), ("hELLO", "Hello")];
 
@@ -50,7 +50,7 @@ pub fn lexicon_match_label(input: &str, output: &str) -> Option<&'static str> {
 }
 
 /// Renders the Scratchpad stacked translation workbench.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -61,9 +61,9 @@ pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangVi
 }
 
 fn render_input_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let detected_label = view
@@ -121,7 +121,7 @@ fn render_input_panel(
 fn render_samples_bar(
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     div()
         .pt(px(8.0))
@@ -194,7 +194,7 @@ fn render_samples_bar(
 fn render_output_header(
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let copied_notice = tr(lang, "Copied scratchpad output", "คัดลอกผลลัพธ์แล้ว");
     div()
@@ -236,9 +236,9 @@ fn render_output_header(
 }
 
 fn render_output_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let output_text = if view.scratchpad_output.is_empty() {

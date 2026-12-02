@@ -13,10 +13,10 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{NavTab, RightLangView, WorkbenchSubTab};
+use crate::ui::{NavTab, TrueLangView, WorkbenchSubTab};
 
 /// Renders the Overview telemetry page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     let lang = view.config.ui_language;
     let active_rules_count = view.config.app_rules.iter().filter(|r| r.enabled).count();
     let (en_lex, th_lex) = lexicon::counts();
@@ -87,7 +87,7 @@ fn format_compact_count(n: usize) -> String {
     out.chars().rev().collect()
 }
 
-fn render_breakdown_card(view: &RightLangView, t: ThemeTokens) -> AnyElement {
+fn render_breakdown_card(view: &TrueLangView, t: ThemeTokens) -> AnyElement {
     let lang = view.config.ui_language;
     let mut en_to_th: u64 = 0;
     let mut th_to_en: u64 = 0;
@@ -238,9 +238,9 @@ fn render_lexicon_coverage(
 }
 
 fn render_quick_toggles_row1(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -280,9 +280,9 @@ fn render_quick_toggles_row1(
 }
 
 fn render_quick_toggles_grid(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -365,11 +365,11 @@ fn render_quick_toggles_grid(
 }
 
 fn render_engine_controls_card(
-    view: &RightLangView,
+    view: &TrueLangView,
     en_lex: usize,
     th_lex: usize,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
@@ -419,9 +419,9 @@ fn quick_toggle_cell(label: &'static str, control: AnyElement, t: ThemeTokens) -
 }
 
 fn render_recent_activity_card(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let recent: Vec<_> = view

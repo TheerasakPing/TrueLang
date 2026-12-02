@@ -18,7 +18,7 @@ use gpui::{
     WindowControlArea, WindowDecorations, WindowOptions, div, px, rgb, size,
 };
 
-use crate::engine::{LayoutEngine, RightLangEngine, SwitchDecision};
+use crate::engine::{LayoutEngine, SwitchDecision, TrueLangEngine};
 use crate::models::{
     AppAction, AppRule, Config, CorrectionEvent, CorrectionSource, DictionaryEntry, DictionaryKind,
     HotkeyBinding, LayoutId, Stats, UiLanguage,
@@ -161,8 +161,8 @@ impl Render for SimpleTooltip {
     }
 }
 
-/// Root GPUI view for `RightLang`.
-pub struct RightLangView {
+/// Root GPUI view for `TrueLang`.
+pub struct TrueLangView {
     pub config: Config,
     pub stats: Stats,
     pub active_tab: NavTab,
@@ -187,7 +187,7 @@ pub struct RightLangView {
     pub confirm_reset_defaults: bool,
     pub status_notice: Option<String>,
     pub foreground_process: Option<String>,
-    engine: RightLangEngine,
+    engine: TrueLangEngine,
     platform: Win32Platform,
     storage: JsonStorage,
     focus_handle: Option<FocusHandle>,
@@ -195,7 +195,7 @@ pub struct RightLangView {
     runtime_platform: Option<Arc<Win32Platform>>,
 }
 
-impl RightLangView {
+impl TrueLangView {
     /// Creates the root view from persisted configuration and stats.
     #[must_use]
     pub fn new(config: Config, stats: Stats) -> Self {
@@ -204,8 +204,8 @@ impl RightLangView {
             .config_file
             .parent()
             .map_or_else(
-                || PathBuf::from("rightlang-backup.json"),
-                |p| p.join("rightlang-backup.json"),
+                || PathBuf::from("truelang-backup.json"),
+                |p| p.join("truelang-backup.json"),
             )
             .to_string_lossy()
             .into_owned();
@@ -235,7 +235,7 @@ impl RightLangView {
             confirm_reset_defaults: false,
             status_notice: None,
             foreground_process: None,
-            engine: RightLangEngine::new(),
+            engine: TrueLangEngine::new(),
             platform: Win32Platform::new(),
             storage: JsonStorage::new(storage_paths),
             focus_handle: None,
@@ -352,7 +352,7 @@ impl RightLangView {
         cx.notify();
     }
 
-    /// Recomputes `scratchpad_detected` and `scratchpad_output` using [`RightLangEngine`].
+    /// Recomputes `scratchpad_detected` and `scratchpad_output` using [`TrueLangEngine`].
     pub fn recompute_scratchpad(&mut self) {
         let input = self.scratchpad_input.trim();
         if input.is_empty() {
@@ -446,7 +446,7 @@ impl RightLangView {
             to_layout,
             original: self.scratchpad_input.clone(),
             converted: self.scratchpad_output.clone(),
-            app_process: Some(String::from("RightLang.exe")),
+            app_process: Some(String::from("TrueLang.exe")),
             undone: false,
         });
 
@@ -765,7 +765,7 @@ impl RightLangView {
                     vk_code: 0x5A,
                     display: String::from("Ctrl+Alt+Z"),
                 };
-                self.status_notice = Some(String::from("Applied RightLang Classic hotkeys"));
+                self.status_notice = Some(String::from("Applied TrueLang Classic hotkeys"));
             }
             HotkeyPreset::Laptop => {
                 self.config.hotkey_last_word = HotkeyBinding {
@@ -1009,14 +1009,14 @@ impl RightLangView {
                     .justify_center()
                     .text_xs()
                     .text_color(rgb(t.on_accent()))
-                    .child("R"),
+                    .child("T"),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(t.text_primary))
                     .flex_shrink_0()
-                    .child("RightLang"),
+                    .child("TrueLang"),
             )
             .child(
                 div()
@@ -1228,7 +1228,7 @@ impl RightLangView {
     }
 }
 
-impl Render for RightLangView {
+impl Render for TrueLangView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.focus_handle.is_none() {
             self.focus_handle = Some(cx.focus_handle());
@@ -1324,7 +1324,7 @@ pub fn run_app(config: Config, stats: Stats) {
                     window_min_size: Some(size(px(440.0), px(560.0))),
                     window_decorations: Some(WindowDecorations::Client),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("RightLang".into()),
+                        title: Some("TrueLang".into()),
                         appears_transparent: true,
                         traffic_light_position: None,
                     }),
@@ -1332,14 +1332,14 @@ pub fn run_app(config: Config, stats: Stats) {
                 },
                 |_window, cx| {
                     cx.new(|cx| {
-                        let mut view = RightLangView::new(config, stats);
+                        let mut view = TrueLangView::new(config, stats);
                         view.focus_handle = Some(cx.focus_handle());
                         view.attach_runtime(&runtime);
                         view
                     })
                 },
             )
-            .expect("failed to open RightLang main window");
+            .expect("failed to open TrueLang main window");
 
         let _ = window_handle.update(cx, |_this, _window, cx| {
             cx.spawn(async move |weak_view, cx| {
@@ -1350,7 +1350,7 @@ pub fn run_app(config: Config, stats: Stats) {
                     if !icon_applied && runtime.platform.set_app_window_icon().is_ok() {
                         icon_applied = true;
                     }
-                    let Ok((quit, focus)) = weak_view.update(cx, RightLangView::sync_from_runtime)
+                    let Ok((quit, focus)) = weak_view.update(cx, TrueLangView::sync_from_runtime)
                     else {
                         break;
                     };
@@ -1393,7 +1393,7 @@ mod tests {
 
     #[test]
     fn scratchpad_clears_when_empty() {
-        let mut view = RightLangView::new(Config::default(), Stats::default());
+        let mut view = TrueLangView::new(Config::default(), Stats::default());
         view.scratchpad_input = String::from("   ");
         view.recompute_scratchpad();
         assert!(view.scratchpad_detected.is_none());
@@ -1461,7 +1461,7 @@ mod tests {
 
     #[test]
     fn view_initializes_defaults_cleanly() {
-        let view = RightLangView::new(Config::default(), Stats::default());
+        let view = TrueLangView::new(Config::default(), Stats::default());
         assert_eq!(NavTab::ALL.len(), 5);
         assert_eq!(view.active_tab, NavTab::Overview);
         assert_eq!(view.workbench_tab, WorkbenchSubTab::Scratchpad);

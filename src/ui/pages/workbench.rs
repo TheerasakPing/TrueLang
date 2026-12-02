@@ -5,10 +5,10 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use crate::ui::components::{quiet_meta, sub_pill_button};
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{RightLangView, WorkbenchSubTab};
+use crate::ui::{TrueLangView, WorkbenchSubTab};
 
 /// Renders the Workbench page with inner sub-pills for Scratchpad, App Rules, and Dictionary.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     let lang = view.config.ui_language;
     let sub_tabs = [
         (

@@ -55,7 +55,7 @@ impl HudThread {
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, isize)>>(1);
         let join = thread::Builder::new()
-            .name(String::from("rightlang-hud"))
+            .name(String::from("truelang-hud"))
             .spawn(move || hud_thread_main(&ready_tx))
             .context("failed to spawn floating HUD thread")?;
 
@@ -113,7 +113,7 @@ impl Drop for HudThread {
 fn hud_thread_main(ready_tx: &mpsc::SyncSender<Result<(u32, isize)>>) {
     // SAFETY: `GetCurrentThreadId` has no preconditions.
     let tid = unsafe { GetCurrentThreadId() };
-    let class_name = w!("RightLangFloatingHud");
+    let class_name = w!("TrueLangFloatingHud");
 
     let wc = WNDCLASSW {
         lpfnWndProc: Some(hud_wnd_proc),
@@ -132,7 +132,7 @@ fn hud_thread_main(ready_tx: &mpsc::SyncSender<Result<(u32, isize)>>) {
         CreateWindowExW(
             ex_style,
             class_name,
-            w!("RightLang HUD"),
+            w!("TrueLang HUD"),
             WS_POPUP,
             0,
             0,

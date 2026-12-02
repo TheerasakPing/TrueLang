@@ -1,4 +1,4 @@
-//! Background runtime loop wiring `Win32Platform` hook/tray events to `RightLangEngine` and `JsonStorage`.
+//! Background runtime loop wiring `Win32Platform` hook/tray events to `TrueLangEngine` and `JsonStorage`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use crate::engine::{LayoutEngine, RightLangEngine, SwitchDecision};
+use crate::engine::{LayoutEngine, SwitchDecision, TrueLangEngine};
 use crate::models::{
     AppAction, Config, CorrectionEvent, CorrectionSource, DictionaryEntry, DictionaryKind,
     LayoutId, Stats,
@@ -82,7 +82,7 @@ impl RuntimeHandle {
 
         let flusher_storage = storage.clone();
         let flusher = thread::Builder::new()
-            .name(String::from("rightlang-stats-flusher"))
+            .name(String::from("truelang-stats-flusher"))
             .spawn(move || {
                 run_stats_flusher(&flusher_storage, &stats_rx, Duration::from_millis(500));
             })
@@ -93,7 +93,7 @@ impl RuntimeHandle {
         let thread_stop = Arc::clone(&stop_flag);
 
         let worker = thread::Builder::new()
-            .name(String::from("rightlang-runtime"))
+            .name(String::from("truelang-runtime"))
             .spawn(move || {
                 run_loop(
                     &thread_shared,
@@ -197,7 +197,7 @@ fn run_loop(
     stop_flag: &AtomicBool,
 ) {
     let _ = crate::engine::lexicon::counts();
-    let engine = RightLangEngine::new();
+    let engine = TrueLangEngine::new();
     let mut ctx = LoopContext {
         stats_tx,
         ..LoopContext::default()
@@ -387,7 +387,7 @@ fn handle_hook_event(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     let (config, paused, active_layout, active_proc) = {
@@ -497,7 +497,7 @@ fn handle_key_down(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     const VK_BACK: u32 = 0x08;
@@ -509,8 +509,8 @@ fn handle_key_down(
     const VK_RIGHT: u32 = 0x27;
     const VK_DOWN: u32 = 0x28;
 
-    // Never intercept typing inside RightLang's own UI (Scratchpad, Search, Settings).
-    if active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("rightlang.exe")) {
+    // Never intercept typing inside TrueLang's own UI (Scratchpad, Search, Settings).
+    if active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("truelang.exe")) {
         ctx.word_buf.clear();
         ctx.last_word_before_space = None;
         return;
@@ -591,7 +591,7 @@ fn handle_word_boundary(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     if ctx.word_buf.is_empty() {
@@ -647,7 +647,7 @@ fn handle_space_backspace(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     if !config.smart_rules.space_backspace_convert {
@@ -683,7 +683,7 @@ fn handle_shift_backspace(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     if !config.smart_rules.shift_backspace_convert {
@@ -721,10 +721,10 @@ fn convert_word_by_shortcut(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
-    if active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("rightlang.exe")) {
+    if active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("truelang.exe")) {
         return;
     }
 
@@ -798,7 +798,7 @@ fn handle_hotkey(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
     if vk_code == config.hotkey_toggle_pause.vk_code
@@ -899,7 +899,7 @@ fn handle_selection_hotkey(
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
     stats_tx: Option<&mpsc::Sender<Stats>>,
-    engine: &RightLangEngine,
+    engine: &TrueLangEngine,
 ) {
     let thai = config.active_thai_layout;
     let current = platform.active_layout().unwrap_or(active_layout);
@@ -1281,7 +1281,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu ".chars() {
@@ -1325,7 +1325,7 @@ mod tests {
         let platform = MockPlatform::default();
         *platform.layout.lock().expect("layout") = LayoutId::ThKedmanee;
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "้ำสสน ".chars() {
@@ -1363,7 +1363,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "hELLO ".chars() {
@@ -1415,7 +1415,7 @@ mod tests {
             title: String::from("main.rs"),
         });
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         sync_foreground_process(&shared, &platform, &mut ctx);
@@ -1471,7 +1471,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu".chars() {
@@ -1552,7 +1552,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Press Ctrl+Shift+Space -> switches EnUs -> ThKedmanee
@@ -1606,7 +1606,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_skips_auto_switch_for_rightlang_exe_but_applies_to_other_apps() {
+    fn runtime_skips_auto_switch_for_truelang_exe_but_applies_to_other_apps() {
         let mut config = Config::default();
         config.smart_rules.instant_mid_word_switch = false;
         assert!(config.auto_switch_enabled);
@@ -1617,13 +1617,13 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
-        // Foreground is RightLang itself -> background hook must skip.
+        // Foreground is TrueLang itself -> background hook must skip.
         *platform.fg.lock().expect("fg") = Some(ForegroundWindow {
-            process_name: String::from("RightLang.exe"),
-            title: String::from("RightLang"),
+            process_name: String::from("TrueLang.exe"),
+            title: String::from("TrueLang"),
         });
         sync_foreground_process(&shared, &platform, &mut ctx);
         for ch in "l;ylfu ".chars() {
@@ -1678,7 +1678,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Type "l;yx", backspace 'x', then type "lfu " -> "l;ylfu" -> "สวัสดี ".
@@ -1779,7 +1779,7 @@ mod tests {
             ..MockPlatform::default()
         };
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu ".chars() {
@@ -1856,7 +1856,7 @@ mod tests {
             ..MockPlatform::default()
         };
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Type "l;y" without pressing Spacebar -> immediately converts to "สวั" and switches to ThKedmanee.
@@ -1924,7 +1924,7 @@ mod tests {
             ..MockPlatform::default()
         };
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Type "้ำส" (hel) without Spacebar -> immediately converts to "hel" and switches to EnUs.
@@ -1966,7 +1966,7 @@ mod tests {
             ..MockPlatform::default()
         };
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for word in ["hello ", "don't ", "world "] {
@@ -2024,7 +2024,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Type "l;ylfu" + Space down (which enters ' ' in target app), then Space + Backspace chord.
@@ -2101,7 +2101,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu ".chars() {
@@ -2152,7 +2152,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         // Type "l;ylfu" (without Space), then press Shift + Backspace.
@@ -2230,7 +2230,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu".chars() {
@@ -2274,7 +2274,7 @@ mod tests {
         )));
         let platform = MockPlatform::default();
         let storage = NoopStorage;
-        let engine = RightLangEngine::new();
+        let engine = TrueLangEngine::new();
         let mut ctx = LoopContext::default();
 
         for ch in "l;ylfu ".chars() {

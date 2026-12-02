@@ -1,5 +1,5 @@
 [package]
-name = "rightlang"
+name = "truelang"
 version = "0.1.0"
 edition = "2024"
 description = "Instant bilingual Thai/English keyboard layout correction and auto-switching for Windows"

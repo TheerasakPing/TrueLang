@@ -96,7 +96,7 @@ impl TrayThread {
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
         let join = thread::Builder::new()
-            .name(String::from("rightlang-tray"))
+            .name(String::from("truelang-tray"))
             .spawn(move || tray_thread_main(&ready_tx))
             .context("failed to spawn system tray thread")?;
 
@@ -139,7 +139,7 @@ fn tray_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
     // SAFETY: `GetCurrentThreadId` has no preconditions.
     let tid = unsafe { GetCurrentThreadId() };
 
-    let class_name = w!("RightLangTrayWindow");
+    let class_name = w!("TrueLangTrayWindow");
     let class_icon = crate::platform::window::load_app_icon(0, 0);
     let wc = WndClassW {
         style: 0,
@@ -163,7 +163,7 @@ fn tray_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
-            w!("RightLangTray"),
+            w!("TrueLangTray"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,
@@ -218,7 +218,7 @@ fn build_notify_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let cy = unsafe { GetSystemMetrics(SM_CYSMICON) };
     let icon = crate::platform::window::load_app_icon(cx, cy);
     let mut tip = [0u16; 128];
-    for (dst, src) in tip.iter_mut().zip("RightLang".encode_utf16()) {
+    for (dst, src) in tip.iter_mut().zip("TrueLang".encode_utf16()) {
         *dst = src;
     }
 
@@ -242,7 +242,7 @@ fn show_context_menu(hwnd: HWND) {
 
     // SAFETY: `menu` is a valid `HMENU` and all strings are static null-terminated UTF-16.
     unsafe {
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_SETTINGS, w!("Open RightLang"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_SETTINGS, w!("Open TrueLang"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,

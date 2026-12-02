@@ -12,10 +12,10 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{ActiveInput, RightLangView, RuleActionDraft};
+use crate::ui::{ActiveInput, RuleActionDraft, TrueLangView};
 
 /// Renders the App Rules sub-page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -26,9 +26,9 @@ pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangVi
 }
 
 fn render_add_rule_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let drafts = [
@@ -122,9 +122,9 @@ fn render_add_rule_panel(
 }
 
 fn render_rules_table(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let mut panel = telemetry_card(t).flex().flex_col().overflow_hidden().child(
@@ -191,7 +191,7 @@ fn render_rule_row(
     rule: &crate::models::AppRule,
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let (action_label, action_tone) = match rule.action {
         AppAction::Exclude => (String::from(tr(lang, "Exclude", "ยกเว้น")), StatusTone::Warn),

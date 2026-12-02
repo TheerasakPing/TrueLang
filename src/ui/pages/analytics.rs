@@ -14,10 +14,10 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{AnalyticsRange, RightLangView};
+use crate::ui::{AnalyticsRange, TrueLangView};
 
 /// Renders the Analytics telemetry page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     let lang = view.config.ui_language;
     let filtered_events = filter_events_by_range(&view.stats.recent_history, view.analytics_range);
 
@@ -52,10 +52,10 @@ fn filter_events_by_range(
 }
 
 fn render_range_toolbar(
-    view: &RightLangView,
+    view: &TrueLangView,
     event_count: usize,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let ranges = [
@@ -122,7 +122,7 @@ struct AnalyticsSummary {
     keep_pct: u64,
 }
 
-fn summarize_events(view: &RightLangView, events: &[&CorrectionEvent]) -> AnalyticsSummary {
+fn summarize_events(view: &TrueLangView, events: &[&CorrectionEvent]) -> AnalyticsSummary {
     let total = if view.analytics_range == AnalyticsRange::All {
         view.stats.total_conversions.max(events.len() as u64)
     } else {
@@ -229,7 +229,7 @@ fn build_analytics_segments(
 }
 
 fn render_2x3_kpi_card(
-    view: &RightLangView,
+    view: &TrueLangView,
     events: &[&CorrectionEvent],
     t: ThemeTokens,
 ) -> AnyElement {

@@ -13,10 +13,10 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{ActiveInput, DictFilter, RightLangView};
+use crate::ui::{ActiveInput, DictFilter, TrueLangView};
 
 /// Renders the Dictionary sub-page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     let mut root = div()
         .flex()
         .flex_col()
@@ -32,9 +32,9 @@ pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangVi
 }
 
 fn render_add_entry_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let kinds = [
@@ -123,9 +123,9 @@ fn render_add_entry_panel(
 }
 
 fn render_entries_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let query = view.dict_search.trim().to_lowercase();
@@ -228,9 +228,9 @@ fn render_entries_panel(
 }
 
 fn render_entries_toolbar(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let filters = [
@@ -276,9 +276,9 @@ fn render_entries_toolbar(
 }
 
 fn render_builtin_lexicon_panel(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let query = view.dict_search.trim();
@@ -361,7 +361,7 @@ fn render_lexicon_row(
     layout: LayoutId,
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let (badge, tone) = match layout {
         LayoutId::EnUs => ("EN", StatusTone::Neutral),
@@ -410,7 +410,7 @@ fn render_entry_row(
     entry: &crate::models::DictionaryEntry,
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let (kind_label, kind_tone) = match entry.kind {
         DictionaryKind::Ignore => (tr(lang, "Ignored", "ยกเว้น"), StatusTone::Neutral),

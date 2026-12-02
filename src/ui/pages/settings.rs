@@ -9,10 +9,10 @@ use crate::ui::components::{
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
-use crate::ui::{ActiveInput, HotkeyPreset, HotkeyTarget, RightLangView};
+use crate::ui::{ActiveInput, HotkeyPreset, HotkeyTarget, TrueLangView};
 
 /// Renders the Settings page.
-pub fn render(view: &RightLangView, t: ThemeTokens, cx: &mut Context<RightLangView>) -> AnyElement {
+pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -61,7 +61,7 @@ fn setting_row(
 fn render_ui_language_pills(
     lang: UiLanguage,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     div()
         .flex()
@@ -98,9 +98,9 @@ fn render_ui_language_pills(
 }
 
 fn render_general_section(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let thai_label = match view.config.active_thai_layout {
@@ -125,7 +125,7 @@ fn render_general_section(
             t,
         ))
         .child(setting_row(
-            tr(lang, "Enable RightLang", "เปิดใช้งาน RightLang"),
+            tr(lang, "Enable TrueLang", "เปิดใช้งาน TrueLang"),
             tr(
                 lang,
                 "Pause or resume keyboard monitoring",
@@ -171,9 +171,9 @@ fn render_general_section(
 }
 
 fn render_appearance_rows(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let theme_label = match view.config.theme {
@@ -229,9 +229,9 @@ fn render_appearance_rows(
 }
 
 fn render_feedback_and_startup_rows(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -260,8 +260,8 @@ fn render_feedback_and_startup_rows(
             tr(lang, "Launch on startup", "เปิดพร้อม Windows"),
             tr(
                 lang,
-                "Start RightLang when signing into Windows",
-                "เปิด RightLang อัตโนมัติเมื่อเข้าสู่ระบบ",
+                "Start TrueLang when signing into Windows",
+                "เปิด TrueLang อัตโนมัติเมื่อเข้าสู่ระบบ",
             ),
             toggle_switch(
                 "set-startup-toggle",
@@ -277,7 +277,7 @@ fn render_feedback_and_startup_rows(
 }
 
 fn hotkey_rows(
-    view: &RightLangView,
+    view: &TrueLangView,
     lang: UiLanguage,
 ) -> [(&'static str, &'static str, &str, HotkeyTarget); 5] {
     [
@@ -327,9 +327,9 @@ fn hotkey_rows(
 }
 
 fn render_hotkeys_section(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let rows = hotkey_rows(view, lang);
@@ -411,9 +411,9 @@ fn render_hotkeys_section(
 }
 
 fn render_smart_rules_section(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
@@ -467,9 +467,9 @@ fn render_smart_rules_section(
 }
 
 fn render_backspace_smart_rules(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -541,9 +541,9 @@ fn render_backspace_smart_rules(
 }
 
 fn render_extra_smart_rules(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -617,9 +617,9 @@ fn render_extra_smart_rules(
 }
 
 fn render_backup_section(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let reset_controls = if view.confirm_reset_defaults {
@@ -683,9 +683,9 @@ fn render_backup_section(
 }
 
 fn render_backup_row(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
@@ -732,9 +732,9 @@ fn render_backup_row(
 }
 
 fn render_app_control_section(
-    view: &RightLangView,
+    view: &TrueLangView,
     t: ThemeTokens,
-    cx: &mut Context<RightLangView>,
+    cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
@@ -744,7 +744,7 @@ fn render_app_control_section(
         .justify_between()
         .gap(px(8.0))
         .child(section_header(
-            tr(lang, "RightLang background service", "บริการพื้นหลัง RightLang"),
+            tr(lang, "TrueLang background service", "บริการพื้นหลัง TrueLang"),
             Some(
                 tr(
                     lang,

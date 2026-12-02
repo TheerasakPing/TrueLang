@@ -41,12 +41,12 @@ pub trait LayoutEngine: Send + Sync {
     ) -> SwitchDecision;
 }
 
-/// Production `RightLang` conversion, detection, and smart-rules engine.
+/// Production `TrueLang` conversion, detection, and smart-rules engine.
 #[derive(Debug, Default)]
-pub struct RightLangEngine;
+pub struct TrueLangEngine;
 
-impl RightLangEngine {
-    /// Creates a new [`RightLangEngine`].
+impl TrueLangEngine {
+    /// Creates a new [`TrueLangEngine`].
     #[must_use]
     pub const fn new() -> Self {
         Self
@@ -169,7 +169,7 @@ impl RightLangEngine {
     }
 }
 
-impl LayoutEngine for RightLangEngine {
+impl LayoutEngine for TrueLangEngine {
     fn convert(&self, input: &str, from: LayoutId, to: LayoutId) -> String {
         keymap::convert_text(input, from, to)
     }
@@ -307,8 +307,8 @@ mod tests {
     use super::*;
     use crate::models::AppRule;
 
-    fn engine() -> RightLangEngine {
-        RightLangEngine::new()
+    fn engine() -> TrueLangEngine {
+        TrueLangEngine::new()
     }
 
     fn pro_config() -> Config {

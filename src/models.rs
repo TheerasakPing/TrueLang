@@ -1,4 +1,4 @@
-//! Shared domain models for `RightLang` configuration, rules, telemetry, and licensing.
+//! Shared domain models for `TrueLang` configuration, rules, telemetry, and licensing.
 
 use std::collections::BTreeMap;
 
@@ -233,7 +233,7 @@ pub struct Config {
     pub app_rules: Vec<AppRule>,
     /// Custom dictionary, ignored words, and snippets.
     pub dictionary: Vec<DictionaryEntry>,
-    /// Register `RightLang` in Windows startup Run key.
+    /// Register `TrueLang` in Windows startup Run key.
     pub launch_on_startup: bool,
 }
 
@@ -300,7 +300,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_uses_classic_rightlang_hotkeys() {
+    fn default_config_uses_classic_truelang_hotkeys() {
         let cfg = Config::default();
         assert!(cfg.auto_switch_enabled);
         assert_eq!(cfg.hotkey_last_word.vk_code, 0x13);

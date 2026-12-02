@@ -1,10 +1,10 @@
-//! `RightLang` Windows desktop entry point.
+//! `TrueLang` Windows desktop entry point.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rightlang::platform::{SingleInstanceGuard, window};
-use rightlang::storage::{JsonStorage, StorageBackend, StoragePaths};
-use rightlang::ui;
+use truelang::platform::{SingleInstanceGuard, window};
+use truelang::storage::{JsonStorage, StorageBackend, StoragePaths};
+use truelang::ui;
 
 fn main() -> anyhow::Result<()> {
     let Some(_instance_guard) = SingleInstanceGuard::acquire_default()? else {

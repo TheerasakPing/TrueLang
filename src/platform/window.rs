@@ -213,13 +213,13 @@ unsafe extern "system" fn enum_app_window_proc(hwnd: HWND, lparam: LPARAM) -> BO
     }
 
     let title = read_window_title(hwnd);
-    if title == "RightLangTray" {
+    if title == "TrueLangTray" {
         return BOOL(1);
     }
 
     // SAFETY: `IsWindowVisible` is safe to call on any enumerated `HWND`.
     let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if title == "RightLang" {
+    if title == "TrueLang" {
         state.found = hwnd.0 as isize;
         return BOOL(0);
     }
@@ -229,7 +229,7 @@ unsafe extern "system" fn enum_app_window_proc(hwnd: HWND, lparam: LPARAM) -> BO
     BOOL(1)
 }
 
-/// Finds the current process's main `RightLang` application window.
+/// Finds the current process's main `TrueLang` application window.
 #[must_use]
 pub fn find_app_window() -> Option<HWND> {
     let cached = APP_HWND.load(Ordering::Relaxed);
@@ -261,7 +261,7 @@ pub fn find_app_window() -> Option<HWND> {
     }
 }
 
-/// Hides the current process's main `RightLang` window to the system tray.
+/// Hides the current process's main `TrueLang` window to the system tray.
 pub fn hide_app_window() -> Result<()> {
     let Some(hwnd) = find_app_window() else {
         return Ok(());
@@ -271,12 +271,12 @@ pub fn hide_app_window() -> Result<()> {
     Ok(())
 }
 
-/// Resource ID of the primary embedded application icon (`assets/rightlang.ico`).
+/// Resource ID of the primary embedded application icon (`assets/truelang.ico`).
 const APP_ICON_RESOURCE_ID: usize = 1;
 
-/// Raw bytes of `assets/rightlang.ico` embedded as an in-memory fallback when the executable
+/// Raw bytes of `assets/truelang.ico` embedded as an in-memory fallback when the executable
 /// resource table is unavailable (e.g., in `cargo test` harness binaries).
-const EMBEDDED_APP_ICO: &[u8] = include_bytes!("../../assets/rightlang.ico");
+const EMBEDDED_APP_ICO: &[u8] = include_bytes!("../../assets/truelang.ico");
 
 fn load_icon_from_embedded_ico(width: i32, height: i32) -> Option<HICON> {
     if EMBEDDED_APP_ICO.len() < 6 {
@@ -393,7 +393,7 @@ fn load_icon_from_current_exe(width: i32, height: i32) -> Option<HICON> {
     }
 }
 
-/// Loads the embedded `RightLang` application icon at the requested pixel dimensions,
+/// Loads the embedded `TrueLang` application icon at the requested pixel dimensions,
 /// falling back through `ExtractIconExW`, embedded ICO bytes, and finally `IDI_APPLICATION`.
 #[must_use]
 pub fn load_app_icon(width: i32, height: i32) -> HICON {
@@ -434,7 +434,7 @@ pub fn load_app_icon(width: i32, height: i32) -> HICON {
     unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
 }
 
-/// Applies the embedded `RightLang` icon to `hwnd` (`ICON_SMALL` + `ICON_BIG`) for Taskbar and Alt+Tab.
+/// Applies the embedded `TrueLang` icon to `hwnd` (`ICON_SMALL` + `ICON_BIG`) for Taskbar and Alt+Tab.
 pub fn apply_window_icon(hwnd: HWND) {
     // SAFETY: `GetSystemMetrics` has no preconditions.
     let small_w = unsafe { GetSystemMetrics(SM_CXSMICON) };
@@ -472,16 +472,16 @@ pub fn apply_window_icon(hwnd: HWND) {
     }
 }
 
-/// Finds the current process's main `RightLang` application window and sets its Taskbar/Alt+Tab icon.
+/// Finds the current process's main `TrueLang` application window and sets its Taskbar/Alt+Tab icon.
 pub fn set_app_window_icon() -> Result<()> {
     let Some(hwnd) = find_app_window() else {
-        anyhow::bail!("RightLang application window not found yet");
+        anyhow::bail!("TrueLang application window not found yet");
     };
     apply_window_icon(hwnd);
     Ok(())
 }
 
-/// Finds an existing `RightLang` application window across any process.
+/// Finds an existing `TrueLang` application window across any process.
 fn find_any_app_window() -> Option<HWND> {
     let mut state = EnumAppWindowState { pid: 0, found: 0 };
     // SAFETY: `enum_app_window_proc` and `&raw mut state` remain valid for the synchronous `EnumWindows` call.
@@ -498,7 +498,7 @@ fn find_any_app_window() -> Option<HWND> {
     }
 }
 
-/// Shows and restores the `RightLang` window from the system tray or another instance.
+/// Shows and restores the `TrueLang` window from the system tray or another instance.
 pub fn show_app_window() -> Result<()> {
     let own_hwnd = find_app_window();
     let Some(hwnd) = own_hwnd.or_else(find_any_app_window) else {
@@ -516,13 +516,13 @@ pub fn show_app_window() -> Result<()> {
     Ok(())
 }
 
-/// Named Win32 mutex guard ensuring only one `RightLang` instance runs per user session.
+/// Named Win32 mutex guard ensuring only one `TrueLang` instance runs per user session.
 #[derive(Debug)]
 pub struct SingleInstanceGuard(HANDLE);
 
 impl SingleInstanceGuard {
-    /// Default session-local mutex name for `RightLang`.
-    pub const DEFAULT_MUTEX_NAME: &'static str = r"Local\RightLangSingleInstanceMutex";
+    /// Default session-local mutex name for `TrueLang`.
+    pub const DEFAULT_MUTEX_NAME: &'static str = r"Local\TrueLangSingleInstanceMutex";
 
     /// Acquires the default single-instance mutex, returning `Ok(None)` if already running.
     pub fn acquire_default() -> Result<Option<Self>> {
@@ -561,7 +561,7 @@ impl Drop for SingleInstanceGuard {
 /// Plays a short, non-blocking audio click on a background thread.
 pub fn play_feedback_sound() {
     let _ = std::thread::Builder::new()
-        .name(String::from("rightlang-sound"))
+        .name(String::from("truelang-sound"))
         .spawn(|| {
             // SAFETY: `Beep` is a stateless Win32 audio call.
             if unsafe { Beep(880, 35) }.is_err() {
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn single_instance_guard_detects_duplicate_mutex() {
         let name = format!(
-            "Local\\RightLangSingleInstanceTest_{}_{}",
+            "Local\\TrueLangSingleInstanceTest_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

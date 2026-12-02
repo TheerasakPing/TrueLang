@@ -1,4 +1,4 @@
-//! Color and semantic tokens for `RightLang` dark matte telemetry and light themes.
+//! Color and semantic tokens for `TrueLang` dark matte telemetry and light themes.
 
 use crate::models::ThemeMode;
 
