@@ -1,6 +1,7 @@
 //! Windows system tray icon (`Shell_NotifyIconW`) and context menu.
 
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
@@ -13,10 +14,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, MF_SEPARATOR, MF_STRING,
-    PostThreadMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE,
-    WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_USER,
-    WS_OVERLAPPEDWINDOW,
+    PostMessageW, PostThreadMessageW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_USER, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -55,6 +56,7 @@ const ID_QUIT: usize = 1006;
 pub type TraySenderSlot = Arc<Mutex<Option<mpsc::Sender<TrayCommand>>>>;
 
 static TRAY_SENDER: Mutex<Option<TraySenderSlot>> = Mutex::new(None);
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// Maps a Win32 menu command ID to a [`TrayCommand`].
 #[must_use]
@@ -73,10 +75,13 @@ pub const fn command_from_menu_id(id: usize) -> Option<TrayCommand> {
 fn emit_tray_command(cmd: TrayCommand) {
     let holder = TRAY_SENDER
         .lock()
-        .expect("tray sender mutex poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     if let Some(holder) = holder
-        && let Some(tx) = holder.lock().expect("tray inner sender poisoned").as_ref()
+        && let Some(tx) = holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
     {
         let _ = tx.send(cmd);
     }
@@ -138,6 +143,9 @@ impl Drop for TrayThread {
 fn tray_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
     // SAFETY: `GetCurrentThreadId` has no preconditions.
     let tid = unsafe { GetCurrentThreadId() };
+    // SAFETY: `TaskbarCreated` is a static null-terminated UTF-16 message name.
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    WM_TASKBAR_CREATED.store(taskbar_created_msg, Ordering::Relaxed);
 
     let class_name = w!("TrueLangTrayWindow");
     let class_icon = crate::platform::window::load_app_icon(0, 0);
@@ -285,6 +293,8 @@ fn show_context_menu(hwnd: HWND) {
             None,
         )
     };
+    // SAFETY: Posting `WM_NULL` after `TrackPopupMenu` per Win32 KB135788 ensures the menu exits cleanly.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     // SAFETY: `menu` is no longer needed after `TrackPopupMenu` returns.
     let _ = unsafe { DestroyMenu(menu) };
 
@@ -302,6 +312,14 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let taskbar_created = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if taskbar_created != 0 && msg == taskbar_created {
+        let nid = build_notify_icon_data(hwnd);
+        // SAFETY: `nid` is fully initialized; re-registers icon after Explorer/taskbar restart.
+        let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &raw const nid) };
+        return LRESULT(0);
+    }
+
     if msg == WM_TRAY_CALLBACK {
         let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
         if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {

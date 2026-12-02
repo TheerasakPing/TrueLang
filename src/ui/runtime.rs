@@ -187,6 +187,8 @@ fn persist_stats_async(
     }
 }
 
+const HOOK_HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
 fn run_loop(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
@@ -202,25 +204,38 @@ fn run_loop(
         stats_tx,
         ..LoopContext::default()
     };
+    let mut last_hook_check = Instant::now();
 
     while !stop_flag.load(Ordering::Relaxed) {
         if let Some(rx) = tray_rx {
             while let Ok(cmd) = rx.try_recv() {
-                if handle_tray_command(cmd, shared, platform, storage, &mut ctx) {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_tray_command(cmd, shared, platform, storage, &mut ctx)
+                }));
+                if matches!(res, Ok(true)) {
                     return;
                 }
             }
         }
 
+        if last_hook_check.elapsed() >= HOOK_HEALTH_CHECK_INTERVAL {
+            last_hook_check = Instant::now();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                platform.ensure_keyboard_hook_alive();
+            }));
+        }
+
         match hook_rx.recv_timeout(Duration::from_millis(30)) {
             Ok(event) => {
-                sync_foreground_process_if_needed(
-                    shared,
-                    platform,
-                    &mut ctx,
-                    should_refresh_context(&event),
-                );
-                handle_hook_event(&event, shared, platform, storage, &engine, &mut ctx);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sync_foreground_process_if_needed(
+                        shared,
+                        platform,
+                        &mut ctx,
+                        should_refresh_context(&event),
+                    );
+                    handle_hook_event(&event, shared, platform, storage, &engine, &mut ctx);
+                }));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -311,28 +326,42 @@ fn sync_foreground_process(
     ctx.after_sentence_end = false;
     ctx.last_layout_check = None;
 
-    let mut guard = shared.lock().expect("shared runtime mutex poisoned");
-    guard.foreground_process.clone_from(&current_proc);
+    let switch_info = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.foreground_process.clone_from(&current_proc);
 
-    if let Some(proc_name) = current_proc.as_deref()
-        && let Some(rule) = guard
-            .config
-            .app_rules
-            .iter()
-            .find(|r| r.enabled && r.process_name.eq_ignore_ascii_case(proc_name))
-        && let AppAction::ForceLayout(layout) = rule.action
-        && guard.active_layout != layout
-    {
-        let _ = platform.switch_layout(layout);
-        guard.active_layout = layout;
-        guard.dirty_ui = true;
-        if guard.config.show_floating_hud {
-            platform.show_hud(layout.label(), proc_name);
+        if let Some(proc_name) = current_proc.as_deref()
+            && let Some(rule) = guard
+                .config
+                .app_rules
+                .iter()
+                .find(|r| r.enabled && r.process_name.eq_ignore_ascii_case(proc_name))
+            && let AppAction::ForceLayout(layout) = rule.action
+            && guard.active_layout != layout
+        {
+            guard.active_layout = layout;
+            guard.dirty_ui = true;
+            Some((
+                layout,
+                proc_name.to_owned(),
+                guard.config.show_floating_hud,
+                guard.config.sound_feedback,
+            ))
+        } else {
+            None
         }
-        if guard.config.sound_feedback {
+    };
+
+    if let Some((layout, proc_name, show_hud, play_sound)) = switch_info {
+        let _ = platform.switch_layout(layout);
+        if show_hud {
+            platform.show_hud(layout.label(), &proc_name);
+        }
+        if play_sound {
             platform.play_feedback_sound();
         }
-        drop(guard);
         update_cached_layout(ctx, layout);
     }
 }
@@ -344,36 +373,65 @@ fn handle_tray_command(
     storage: &dyn StorageBackend,
     ctx: &mut LoopContext,
 ) -> bool {
-    let mut guard = shared.lock().expect("shared runtime mutex poisoned");
     match cmd {
         TrayCommand::OpenWindow => {
+            {
+                let mut guard = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.focus_window_requested = true;
+                guard.dirty_ui = true;
+            }
+            // Call `show_app_window` WITHOUT holding `shared` lock so Win32 `SendMessage*`
+            // can never deadlock with the GPUI UI thread calling `sync_from_runtime()`.
             let _ = platform.show_app_window();
-            guard.focus_window_requested = true;
-            guard.dirty_ui = true;
         }
         TrayCommand::ToggleAutoSwitch => {
-            guard.config.auto_switch_enabled = !guard.config.auto_switch_enabled;
-            let _ = storage.save_config(&guard.config);
-            guard.dirty_ui = true;
+            let config_to_save = {
+                let mut guard = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.config.auto_switch_enabled = !guard.config.auto_switch_enabled;
+                guard.dirty_ui = true;
+                guard.config.clone()
+            };
+            let _ = storage.save_config(&config_to_save);
         }
         TrayCommand::SwitchLayout(layout) => {
-            let _ = platform.switch_layout(layout);
-            guard.active_layout = layout;
-            if layout != LayoutId::EnUs {
-                guard.config.active_thai_layout = layout;
-                let _ = storage.save_config(&guard.config);
+            let (config_to_save, show_hud, play_sound) = {
+                let mut guard = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.active_layout = layout;
+                let config_to_save = if layout == LayoutId::EnUs {
+                    None
+                } else {
+                    guard.config.active_thai_layout = layout;
+                    Some(guard.config.clone())
+                };
+                guard.dirty_ui = true;
+                (
+                    config_to_save,
+                    guard.config.show_floating_hud,
+                    guard.config.sound_feedback,
+                )
+            };
+            if let Some(cfg) = config_to_save {
+                let _ = storage.save_config(&cfg);
             }
-            if guard.config.show_floating_hud {
+            let _ = platform.switch_layout(layout);
+            if show_hud {
                 platform.show_hud(layout.label(), "Switched from tray");
             }
-            if guard.config.sound_feedback {
+            if play_sound {
                 platform.play_feedback_sound();
             }
-            guard.dirty_ui = true;
-            drop(guard);
             update_cached_layout(ctx, layout);
         }
         TrayCommand::Quit => {
+            let mut guard = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.quit_requested = true;
             guard.dirty_ui = true;
             return true;
@@ -2362,5 +2420,188 @@ mod tests {
         run_stats_flusher(&storage, &rx, Duration::from_millis(20));
         let saves = storage.saves.lock().expect("saves");
         assert_eq!(*saves, vec![5]);
+    }
+
+    #[test]
+    fn tray_open_window_releases_shared_lock_before_calling_platform() {
+        struct LockCheckingPlatform {
+            shared: Arc<Mutex<SharedRuntimeState>>,
+            show_called_with_unlocked_shared: AtomicBool,
+        }
+        impl PlatformAdapter for LockCheckingPlatform {
+            fn install_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn uninstall_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn register_hotkeys(
+                &self,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn foreground_window(&self) -> Option<crate::platform::ForegroundWindow> {
+                None
+            }
+            fn active_layout(&self) -> Option<LayoutId> {
+                None
+            }
+            fn switch_layout(&self, _: LayoutId) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn replace_text(&self, _: usize, _: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn replace_selection(
+                &self,
+                _: &dyn Fn(&str) -> String,
+            ) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn set_launch_on_startup(&self, _: bool) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn show_app_window(&self) -> anyhow::Result<()> {
+                assert!(
+                    self.shared.try_lock().is_ok(),
+                    "shared mutex must NOT be held during show_app_window()"
+                );
+                self.show_called_with_unlocked_shared
+                    .store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::new(
+            Config::default(),
+            Stats::default(),
+        )));
+        let platform = LockCheckingPlatform {
+            shared: Arc::clone(&shared),
+            show_called_with_unlocked_shared: AtomicBool::new(false),
+        };
+        let storage = NoopStorage;
+        let mut ctx = LoopContext::default();
+
+        let should_quit = handle_tray_command(
+            TrayCommand::OpenWindow,
+            &shared,
+            &platform,
+            &storage,
+            &mut ctx,
+        );
+        assert!(!should_quit);
+        assert!(
+            platform
+                .show_called_with_unlocked_shared
+                .load(Ordering::Relaxed)
+        );
+        assert!(shared.lock().expect("shared").focus_window_requested);
+    }
+
+    #[test]
+    fn run_loop_survives_panic_in_hook_event_and_still_handles_tray_commands() {
+        struct PanicOncePlatform {
+            panicked: AtomicBool,
+            shown: AtomicBool,
+        }
+        impl PlatformAdapter for PanicOncePlatform {
+            fn install_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn uninstall_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn register_hotkeys(
+                &self,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+                _: &crate::models::HotkeyBinding,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn foreground_window(&self) -> Option<crate::platform::ForegroundWindow> {
+                assert!(
+                    self.panicked.swap(true, Ordering::Relaxed),
+                    "simulated Win32 panic"
+                );
+                None
+            }
+            fn active_layout(&self) -> Option<LayoutId> {
+                None
+            }
+            fn switch_layout(&self, _: LayoutId) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn replace_text(&self, _: usize, _: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn replace_selection(
+                &self,
+                _: &dyn Fn(&str) -> String,
+            ) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn set_launch_on_startup(&self, _: bool) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn show_app_window(&self) -> anyhow::Result<()> {
+                self.shown.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::new(
+            Config::default(),
+            Stats::default(),
+        )));
+        let platform = Arc::new(PanicOncePlatform {
+            panicked: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
+        });
+        let (hook_tx, hook_rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let t_shared = Arc::clone(&shared);
+        let t_platform = Arc::clone(&platform);
+        let t_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let storage = NoopStorage;
+            run_loop(
+                &t_shared,
+                t_platform.as_ref(),
+                &storage,
+                &hook_rx,
+                Some(&tray_rx),
+                None,
+                &t_stop,
+            );
+        });
+
+        // First event triggers a panic inside `foreground_window()`.
+        hook_tx.send(HookEvent::ShiftTap).expect("send hook event");
+        for _ in 0..50 {
+            if platform.panicked.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(platform.panicked.load(Ordering::Relaxed));
+
+        // Subsequent tray commands must still be processed cleanly.
+        tray_tx.send(TrayCommand::OpenWindow).expect("send open");
+        tray_tx.send(TrayCommand::Quit).expect("send quit");
+        handle.join().expect("run_loop thread must not panic");
+
+        assert!(platform.shown.load(Ordering::Relaxed));
+        assert!(shared.lock().expect("shared").quit_requested);
     }
 }

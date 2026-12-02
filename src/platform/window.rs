@@ -10,20 +10,22 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Diagnostics::Debug::{Beep, MessageBeep};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ActivateKeyboardLayout, GetKeyboardLayout, KLF_ACTIVATE, KLF_SETFORPROCESS, LoadKeyboardLayoutW,
 };
 use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, EnumWindows, GW_OWNER, GetForegroundWindow, GetSystemMetrics,
-    GetWindow, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL,
-    IDI_APPLICATION, IMAGE_ICON, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LR_DEFAULTSIZE,
-    LR_SHARED, LoadIconW, LoadImageW, MESSAGEBOX_STYLE, PostMessageW, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-    ShowWindow, WM_INPUTLANGCHANGEREQUEST, WM_SETICON,
+    BringWindowToTop, CreateIconFromResourceEx, EnumWindows, GW_OWNER, GetClassNameW,
+    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+    HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindow,
+    IsWindowVisible, LR_DEFAULTCOLOR, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW,
+    MESSAGEBOX_STYLE, PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_INPUTLANGCHANGEREQUEST,
+    WM_SETICON,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -181,6 +183,51 @@ pub fn switch_os_layout(layout: LayoutId) -> Result<()> {
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppWindowMatch {
+    Ignore,
+    Exact,
+    Fallback,
+}
+
+fn read_window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: `hwnd` is valid and `buf` is a writable UTF-16 buffer of length 256.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    let len = usize::try_from(len).unwrap_or(0).min(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+#[must_use]
+fn classify_app_window(
+    class_name: &str,
+    title: &str,
+    has_owner: bool,
+    visible: bool,
+    pid_filter: u32,
+) -> AppWindowMatch {
+    if has_owner {
+        return AppWindowMatch::Ignore;
+    }
+    if matches!(title, "TrueLangTray" | "TrueLang HUD")
+        || matches!(class_name, "TrueLangTrayWindow" | "TrueLangFloatingHud")
+    {
+        return AppWindowMatch::Ignore;
+    }
+    // Match GPUI's window class or exact "TrueLang" title regardless of `IsWindowVisible`
+    // so a window hidden via `SW_HIDE` is still discovered reliably.
+    if title == "TrueLang" || class_name.starts_with("Zed::Window") {
+        return AppWindowMatch::Exact;
+    }
+    if visible && pid_filter != 0 {
+        return AppWindowMatch::Fallback;
+    }
+    AppWindowMatch::Ignore
+}
+
 #[repr(C)]
 struct EnumAppWindowState {
     pid: u32,
@@ -204,32 +251,31 @@ unsafe extern "system" fn enum_app_window_proc(hwnd: HWND, lparam: LPARAM) -> BO
         return BOOL(1);
     }
 
-    // Skip owned windows and the hidden tray message window.
+    // Skip owned windows and helper windows (tray / floating HUD).
     // SAFETY: `GetWindow` is safe to call on any enumerated `HWND`.
     let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
         .is_ok_and(|owner| !owner.is_invalid() && !owner.0.is_null());
-    if has_owner {
-        return BOOL(1);
-    }
-
     let title = read_window_title(hwnd);
-    if title == "TrueLangTray" {
-        return BOOL(1);
-    }
-
+    let class_name = read_window_class(hwnd);
     // SAFETY: `IsWindowVisible` is safe to call on any enumerated `HWND`.
     let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if title == "TrueLang" {
-        state.found = hwnd.0 as isize;
-        return BOOL(0);
+
+    match classify_app_window(&class_name, &title, has_owner, visible, state.pid) {
+        AppWindowMatch::Exact => {
+            state.found = hwnd.0 as isize;
+            BOOL(0)
+        }
+        AppWindowMatch::Fallback => {
+            if state.found == 0 {
+                state.found = hwnd.0 as isize;
+            }
+            BOOL(1)
+        }
+        AppWindowMatch::Ignore => BOOL(1),
     }
-    if visible && state.pid != 0 && state.found == 0 {
-        state.found = hwnd.0 as isize;
-    }
-    BOOL(1)
 }
 
-/// Finds the current process's main `TrueLang` application window.
+/// Finds the current process's main `TrueLang` application window (including when hidden).
 #[must_use]
 pub fn find_app_window() -> Option<HWND> {
     let cached = APP_HWND.load(Ordering::Relaxed);
@@ -237,7 +283,16 @@ pub fn find_app_window() -> Option<HWND> {
         let hwnd = HWND(cached as *mut core::ffi::c_void);
         // SAFETY: `IsWindow` validates whether the cached `HWND` is still alive.
         if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-            return Some(hwnd);
+            let title = read_window_title(hwnd);
+            let class_name = read_window_class(hwnd);
+            if !matches!(title.as_str(), "TrueLangTray" | "TrueLang HUD")
+                && !matches!(
+                    class_name.as_str(),
+                    "TrueLangTrayWindow" | "TrueLangFloatingHud"
+                )
+            {
+                return Some(hwnd);
+            }
         }
         APP_HWND.store(0, Ordering::Relaxed);
     }
@@ -449,24 +504,32 @@ pub fn apply_window_icon(hwnd: HWND) {
     let big_icon = load_app_icon(big_w, big_h);
 
     if !small_icon.is_invalid() && !small_icon.0.is_null() {
+        let mut result = 0usize;
         // SAFETY: `hwnd` is a valid window and `small_icon` is a shared `HICON`.
         let _ = unsafe {
-            SendMessageW(
+            SendMessageTimeoutW(
                 hwnd,
                 WM_SETICON,
-                Some(WPARAM(usize::try_from(ICON_SMALL).unwrap_or(0))),
-                Some(LPARAM(small_icon.0 as isize)),
+                WPARAM(usize::try_from(ICON_SMALL).unwrap_or(0)),
+                LPARAM(small_icon.0 as isize),
+                SMTO_ABORTIFHUNG,
+                100,
+                Some(&raw mut result),
             )
         };
     }
     if !big_icon.is_invalid() && !big_icon.0.is_null() {
+        let mut result = 0usize;
         // SAFETY: `hwnd` is a valid window and `big_icon` is a shared `HICON`.
         let _ = unsafe {
-            SendMessageW(
+            SendMessageTimeoutW(
                 hwnd,
                 WM_SETICON,
-                Some(WPARAM(usize::try_from(ICON_BIG).unwrap_or(1))),
-                Some(LPARAM(big_icon.0 as isize)),
+                WPARAM(usize::try_from(ICON_BIG).unwrap_or(1)),
+                LPARAM(big_icon.0 as isize),
+                SMTO_ABORTIFHUNG,
+                100,
+                Some(&raw mut result),
             )
         };
     }
@@ -510,8 +573,35 @@ pub fn show_app_window() -> Result<()> {
     // SAFETY: `hwnd` was validated by `find_app_window` or `find_any_app_window`.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let fg_hwnd = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg_hwnd.is_invalid() && !fg_hwnd.0.is_null() {
+            GetWindowThreadProcessId(fg_hwnd, None)
+        } else {
+            0
+        };
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
         let _ = SetForegroundWindow(hwnd);
+
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
     }
     Ok(())
 }
@@ -634,5 +724,38 @@ mod tests {
         let third =
             SingleInstanceGuard::acquire(&name).expect("third acquire after drop should not error");
         assert!(third.is_some(), "mutex should be released on drop");
+    }
+
+    #[test]
+    fn classify_app_window_finds_hidden_gpui_and_skips_helper_windows() {
+        // Hidden GPUI window (`Zed::Window`) must still match `Exact` even when `visible == false`.
+        assert_eq!(
+            classify_app_window("Zed::Window", "TrueLang", false, false, 1234),
+            AppWindowMatch::Exact
+        );
+        assert_eq!(
+            classify_app_window("Zed::Window", "", false, false, 1234),
+            AppWindowMatch::Exact
+        );
+        assert_eq!(
+            classify_app_window("CustomClass", "TrueLang", false, false, 0),
+            AppWindowMatch::Exact
+        );
+
+        // Tray and floating HUD helper windows must always be ignored, even when visible.
+        assert_eq!(
+            classify_app_window("TrueLangTrayWindow", "TrueLangTray", false, true, 1234),
+            AppWindowMatch::Ignore
+        );
+        assert_eq!(
+            classify_app_window("TrueLangFloatingHud", "TrueLang HUD", false, true, 1234),
+            AppWindowMatch::Ignore
+        );
+
+        // Owned windows must be ignored.
+        assert_eq!(
+            classify_app_window("Zed::Window", "TrueLang", true, true, 1234),
+            AppWindowMatch::Ignore
+        );
     }
 }

@@ -256,7 +256,9 @@ impl TrueLangView {
         let Some(shared) = &self.runtime_shared else {
             return (false, false);
         };
-        let mut guard = shared.lock().expect("shared runtime mutex poisoned");
+        let Ok(mut guard) = shared.try_lock() else {
+            return (false, false);
+        };
         let quit = guard.quit_requested;
         let focus = guard.focus_window_requested;
         if focus {

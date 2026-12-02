@@ -111,6 +111,9 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Enables or disables the `Shift + Backspace` shortcut in the low-level keyboard hook.
     fn set_shift_backspace_enabled(&self, _enabled: bool) {}
+
+    /// Verifies the low-level keyboard hook thread is still alive and restarts it if needed.
+    fn ensure_keyboard_hook_alive(&self) {}
 }
 
 /// Production Win32 platform adapter.
@@ -384,6 +387,23 @@ impl PlatformAdapter for Win32Platform {
             shared
                 .shift_backspace_enabled
                 .store(enabled, Ordering::Relaxed);
+        }
+    }
+
+    fn ensure_keyboard_hook_alive(&self) {
+        let mut thread_guard = self
+            .hook_thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let needs_restart = thread_guard.as_ref().is_some_and(|hook| !hook.is_alive());
+        if needs_restart {
+            if let Some(mut dead) = thread_guard.take() {
+                dead.stop();
+            }
+            let shared = self.ensure_hook_shared();
+            if let Ok(new_hook) = HookThread::start(shared) {
+                *thread_guard = Some(new_hook);
+            }
         }
     }
 }

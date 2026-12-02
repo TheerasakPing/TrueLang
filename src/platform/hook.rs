@@ -185,12 +185,10 @@ impl HookShared {
     }
 
     fn emit(&self, event: HookEvent) {
-        let sender = self
-            .sender
-            .lock()
-            .expect("hook sender mutex poisoned")
-            .clone();
-        if let Some(tx) = sender {
+        let Ok(guard) = self.sender.try_lock() else {
+            return;
+        };
+        if let Some(tx) = guard.as_ref() {
             let _ = tx.send(event);
         }
     }
@@ -202,6 +200,7 @@ static ACTIVE_HOOK: Mutex<Option<Arc<HookShared>>> = Mutex::new(None);
 #[derive(Debug)]
 pub struct HookThread {
     thread_id: u32,
+    alive: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -209,32 +208,47 @@ impl HookThread {
     /// Spawns the dedicated message-loop thread and installs `WH_KEYBOARD_LL`.
     pub fn start(shared: Arc<HookShared>) -> Result<Self> {
         {
-            let mut active = ACTIVE_HOOK.lock().expect("active hook mutex poisoned");
+            let mut active = ACTIVE_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *active = Some(shared);
         }
 
+        let alive = Arc::new(AtomicBool::new(false));
+        let thread_alive = Arc::clone(&alive);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
         let join = thread::Builder::new()
             .name(String::from("truelang-kbd-hook"))
-            .spawn(move || hook_thread_main(&ready_tx))
+            .spawn(move || hook_thread_main(&ready_tx, &thread_alive))
             .context("failed to spawn keyboard hook thread")?;
 
         match ready_rx.recv() {
             Ok(Ok(thread_id)) => Ok(Self {
                 thread_id,
+                alive,
                 join: Some(join),
             }),
             Ok(Err(err)) => {
                 let _ = join.join();
-                *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+                *ACTIVE_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 Err(err)
             }
             Err(_) => {
                 let _ = join.join();
-                *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+                *ACTIVE_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 bail!("keyboard hook thread exited before reporting readiness")
             }
         }
+    }
+
+    /// Returns `true` while the hook message-loop thread is still running.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
     }
 
     /// Signals `WM_QUIT` to the hook thread and waits for it to exit.
@@ -244,7 +258,10 @@ impl HookThread {
             let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
             let _ = join.join();
         }
-        *ACTIVE_HOOK.lock().expect("active hook mutex poisoned") = None;
+        self.alive.store(false, Ordering::Relaxed);
+        *ACTIVE_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -254,13 +271,14 @@ impl Drop for HookThread {
     }
 }
 
-fn hook_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
+fn hook_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>, alive: &AtomicBool) {
     // SAFETY: `GetCurrentThreadId` has no preconditions.
     let tid = unsafe { GetCurrentThreadId() };
 
     // SAFETY: `ll_keyboard_proc` has the exact `HOOKPROC` signature and `dwThreadId = 0` installs globally.
     let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) } {
         Ok(hhook) => {
+            alive.store(true, Ordering::Relaxed);
             let _ = ready_tx.send(Ok(tid));
             hhook
         }
@@ -282,6 +300,7 @@ fn hook_thread_main(ready_tx: &mpsc::SyncSender<Result<u32>>) {
         }
     }
 
+    alive.store(false, Ordering::Relaxed);
     // SAFETY: `hook` was returned by `SetWindowsHookExW` and has not been unhooked yet.
     let _ = unsafe { UnhookWindowsHookEx(hook) };
 }
@@ -355,24 +374,22 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         return unsafe { CallNextHookEx(None, code, wparam, lparam) };
     }
 
-    let shared = ACTIVE_HOOK
-        .lock()
-        .expect("active hook mutex poisoned")
-        .clone();
+    // Use `try_lock` throughout `ll_keyboard_proc` so the low-level hook NEVER blocks
+    // (blocking past Windows' `LowLevelHooksTimeout` silently unhooks `WH_KEYBOARD_LL`)
+    // and NEVER panics across the `extern "system"` FFI boundary.
+    let shared = ACTIVE_HOOK.try_lock().ok().and_then(|guard| guard.clone());
 
     if let Some(shared) = shared {
         let msg = u32::try_from(wparam.0).unwrap_or(0);
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             let is_shift = shared
                 .shift_tap
-                .lock()
-                .expect("shift tap mutex poisoned")
-                .on_key_down(kbd.vkCode);
+                .try_lock()
+                .is_ok_and(|mut st| st.on_key_down(kbd.vkCode));
 
             if !is_shift {
                 let mods = current_modifiers();
-                let matched_hotkey = {
-                    let hk = shared.hotkeys.lock().expect("hotkeys mutex poisoned");
+                let matched_hotkey = shared.hotkeys.try_lock().is_ok_and(|hk| {
                     [
                         hk.last_word.as_ref(),
                         hk.selection.as_ref(),
@@ -383,14 +400,12 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                     .into_iter()
                     .flatten()
                     .any(|b| matches_hotkey(b, kbd.vkCode, mods))
-                };
+                });
 
                 if matched_hotkey {
-                    shared
-                        .space_backspace
-                        .lock()
-                        .expect("space_backspace mutex poisoned")
-                        .reset();
+                    if let Ok(mut sb) = shared.space_backspace.try_lock() {
+                        sb.reset();
+                    }
                     shared.emit(HookEvent::HotkeyPressed {
                         vk_code: kbd.vkCode,
                         modifiers: mods,
@@ -401,9 +416,8 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 let space_bs_enabled = shared.space_backspace_enabled.load(Ordering::Relaxed);
                 let trigger_space_bs = shared
                     .space_backspace
-                    .lock()
-                    .expect("space_backspace mutex poisoned")
-                    .on_key_down(kbd.vkCode, mods, space_bs_enabled);
+                    .try_lock()
+                    .is_ok_and(|mut sb| sb.on_key_down(kbd.vkCode, mods, space_bs_enabled));
                 if trigger_space_bs {
                     shared.emit(HookEvent::SpaceBackspace);
                     return LRESULT(1);
@@ -411,11 +425,9 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
 
                 let shift_bs_enabled = shared.shift_backspace_enabled.load(Ordering::Relaxed);
                 if should_trigger_shift_backspace(kbd.vkCode, mods, shift_bs_enabled) {
-                    shared
-                        .space_backspace
-                        .lock()
-                        .expect("space_backspace mutex poisoned")
-                        .reset();
+                    if let Ok(mut sb) = shared.space_backspace.try_lock() {
+                        sb.reset();
+                    }
                     shared.emit(HookEvent::ShiftBackspace);
                     return LRESULT(1);
                 }
@@ -434,16 +446,12 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 });
             }
         } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-            shared
-                .space_backspace
-                .lock()
-                .expect("space_backspace mutex poisoned")
-                .on_key_up(kbd.vkCode);
-            let tapped = shared
-                .shift_tap
-                .lock()
-                .expect("shift tap mutex poisoned")
-                .on_key_up(kbd.vkCode, Instant::now(), Duration::from_millis(350));
+            if let Ok(mut sb) = shared.space_backspace.try_lock() {
+                sb.on_key_up(kbd.vkCode);
+            }
+            let tapped = shared.shift_tap.try_lock().ok().and_then(|mut st| {
+                st.on_key_up(kbd.vkCode, Instant::now(), Duration::from_millis(350))
+            });
             if tapped.is_some() {
                 shared.emit(HookEvent::ShiftTap);
             }
@@ -604,5 +612,22 @@ mod tests {
         // Plain Backspace or other key with Shift -> must NOT trigger.
         assert!(!should_trigger_shift_backspace(vk_back, 0, true));
         assert!(!should_trigger_shift_backspace(0x41, MOD_SHIFT, true));
+    }
+
+    #[test]
+    fn hook_shared_emit_does_not_block_when_sender_locked() {
+        let (tx, rx) = mpsc::channel();
+        let shared = HookShared::new(HotkeySet::default(), Some(tx));
+
+        // Hold sender lock on current thread; emit must return immediately without blocking/panicking.
+        let guard = shared.sender.lock().expect("lock sender");
+        shared.emit(HookEvent::ShiftTap);
+        drop(guard);
+
+        assert!(rx.try_recv().is_err());
+
+        // Once unlocked, emit delivers normally.
+        shared.emit(HookEvent::ShiftTap);
+        assert_eq!(rx.try_recv(), Ok(HookEvent::ShiftTap));
     }
 }
