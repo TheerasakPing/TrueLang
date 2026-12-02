@@ -34,7 +34,7 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(render_filter_bar(view, filtered.len(), t, cx))
         .child(render_history_table(view, &filtered, t, cx))
         .into_any_element()
@@ -59,12 +59,12 @@ fn render_filter_bar(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .children(
                     filters
                         .into_iter()
@@ -104,7 +104,8 @@ fn render_history_table(
     if events.is_empty() {
         card = card.child(
             div()
-                .p(px(16.0))
+                .px(px(8.0))
+                .py(px(5.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -175,7 +176,7 @@ fn render_history_row(
         .flex()
         .items_center()
         .justify_end()
-        .gap(px(4.0));
+        .gap(px(2.0));
 
     if !is_undone {
         actions = actions.child(action_button(
@@ -234,7 +235,7 @@ fn render_history_row(
                 .min_w(px(0.0))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .overflow_hidden()
                 .child(div().text_xs().text_color(rgb(t.text_muted)).child(orig))
                 .child(div().text_xs().text_color(rgb(t.text_muted)).child("->"))

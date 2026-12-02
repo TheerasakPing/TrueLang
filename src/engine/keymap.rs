@@ -1,4 +1,4 @@
-//! Bidirectional keyboard layout mapping tables for English QWERTY, Thai Kedmanee, and Thai Pattachote.
+//! Bidirectional keyboard layout mapping tables for English QWERTY, Thai Kedmanee, Thai Pattachote, and Thai Manoonchai.
 
 use crate::models::LayoutId;
 
@@ -214,6 +214,121 @@ const PATTACHOTE_MAP: &[(char, char)] = &[
     ('?', 'ฦ'),
 ];
 
+/// `(english_qwerty, thai_manoonchai)` pairs covering all 47 standard US keys (unshifted + shifted).
+const MANOONCHAI_MAP: &[(char, char)] = &[
+    // Row 1: Number row (unshifted - Arabic digits preserved)
+    ('`', '`'),
+    ('1', '1'),
+    ('2', '2'),
+    ('3', '3'),
+    ('4', '4'),
+    ('5', '5'),
+    ('6', '6'),
+    ('7', '7'),
+    ('8', '8'),
+    ('9', '9'),
+    ('0', '0'),
+    ('-', '-'),
+    ('=', '='),
+    // Row 1: Number row (shifted - standard symbols preserved)
+    ('~', '~'),
+    ('!', '!'),
+    ('@', '@'),
+    ('#', '#'),
+    ('$', '$'),
+    ('%', '%'),
+    ('^', '^'),
+    ('&', '&'),
+    ('*', '*'),
+    ('(', '('),
+    (')', ')'),
+    ('_', '_'),
+    ('+', '+'),
+    // Row 2: QWERTY row (unshifted)
+    ('q', 'ใ'),
+    ('w', 'ต'),
+    ('e', 'ห'),
+    ('r', 'ล'),
+    ('t', 'ส'),
+    ('y', 'ป'),
+    ('u', 'ั'),
+    ('i', 'ก'),
+    ('o', 'ิ'),
+    ('p', 'บ'),
+    ('[', '็'),
+    (']', 'ฬ'),
+    ('\\', 'ฯ'),
+    // Row 2: QWERTY row (shifted)
+    ('Q', 'ฒ'),
+    ('W', 'ฏ'),
+    ('E', 'ซ'),
+    ('R', 'ญ'),
+    ('T', 'ฟ'),
+    ('Y', 'ฉ'),
+    ('U', 'ึ'),
+    ('I', 'ธ'),
+    ('O', 'ฐ'),
+    ('P', 'ฎ'),
+    ('{', 'ฆ'),
+    ('}', 'ฑ'),
+    ('|', 'ฌ'),
+    // Row 3: ASDF row (unshifted)
+    ('a', 'ง'),
+    ('s', 'เ'),
+    ('d', 'ร'),
+    ('f', 'น'),
+    ('g', 'ม'),
+    ('h', 'อ'),
+    ('j', 'า'),
+    ('k', '่'),
+    ('l', '้'),
+    (';', 'ว'),
+    ('\'', 'ื'),
+    // Row 3: ASDF row (shifted)
+    ('A', 'ษ'),
+    ('S', 'ถ'),
+    ('D', 'แ'),
+    ('F', 'ช'),
+    ('G', 'พ'),
+    ('H', 'ผ'),
+    ('J', 'ำ'),
+    ('K', 'ข'),
+    ('L', 'โ'),
+    (':', 'ภ'),
+    ('"', '"'),
+    // Row 4: ZXCV row (unshifted)
+    ('z', 'ุ'),
+    ('x', 'ไ'),
+    ('c', 'ท'),
+    ('v', 'ย'),
+    ('b', 'จ'),
+    ('n', 'ค'),
+    ('m', 'ี'),
+    (',', 'ด'),
+    ('.', 'ะ'),
+    ('/', 'ู'),
+    // Row 4: ZXCV row (shifted)
+    ('Z', 'ฤ'),
+    ('X', 'ฝ'),
+    ('C', 'ๆ'),
+    ('V', 'ณ'),
+    ('B', '๊'),
+    ('N', '๋'),
+    ('M', '์'),
+    ('<', 'ศ'),
+    ('>', 'ฮ'),
+    ('?', '?'),
+];
+
+const fn table_for(layout: LayoutId) -> Option<&'static [(char, char)]> {
+    match layout {
+        LayoutId::EnUs => None,
+        LayoutId::ThKedmanee => Some(KEDMANEE_MAP),
+        LayoutId::ThPattachote => Some(PATTACHOTE_MAP),
+        LayoutId::ThManoonchai => Some(MANOONCHAI_MAP),
+    }
+}
+
 /// Converts a single character from `from` layout to `to` layout, returning `ch` if unmapped.
 #[must_use]
 pub fn convert_char(ch: char, from: LayoutId, to: LayoutId) -> char {
@@ -221,28 +336,18 @@ pub fn convert_char(ch: char, from: LayoutId, to: LayoutId) -> char {
         return ch;
     }
 
-    match (from, to) {
-        (LayoutId::EnUs, LayoutId::ThKedmanee) => lookup_forward(KEDMANEE_MAP, ch),
-        (LayoutId::ThKedmanee, LayoutId::EnUs) => lookup_reverse(KEDMANEE_MAP, ch),
-        (LayoutId::EnUs, LayoutId::ThPattachote) => lookup_forward(PATTACHOTE_MAP, ch),
-        (LayoutId::ThPattachote, LayoutId::EnUs) => lookup_reverse(PATTACHOTE_MAP, ch),
-        (LayoutId::ThKedmanee, LayoutId::ThPattachote) => {
-            let en = lookup_reverse(KEDMANEE_MAP, ch);
-            if en == ch && !is_ascii_key_in_map(KEDMANEE_MAP, ch) {
+    match (table_for(from), table_for(to)) {
+        (None, Some(to_table)) => lookup_forward(to_table, ch),
+        (Some(from_table), None) => lookup_reverse(from_table, ch),
+        (Some(from_table), Some(to_table)) => {
+            let en = lookup_reverse(from_table, ch);
+            if en == ch && !is_ascii_key_in_map(from_table, ch) {
                 ch
             } else {
-                lookup_forward(PATTACHOTE_MAP, en)
+                lookup_forward(to_table, en)
             }
         }
-        (LayoutId::ThPattachote, LayoutId::ThKedmanee) => {
-            let en = lookup_reverse(PATTACHOTE_MAP, ch);
-            if en == ch && !is_ascii_key_in_map(PATTACHOTE_MAP, ch) {
-                ch
-            } else {
-                lookup_forward(KEDMANEE_MAP, en)
-            }
-        }
-        _ => ch,
+        (None, None) => ch,
     }
 }
 
@@ -299,5 +404,14 @@ mod tests {
         let th_set: HashSet<char> = PATTACHOTE_MAP.iter().map(|&(_, t)| t).collect();
         assert_eq!(en_set.len(), 94, "duplicate English key in Pattachote");
         assert_eq!(th_set.len(), 94, "duplicate Thai char in Pattachote");
+    }
+
+    #[test]
+    fn manoonchai_map_is_complete_and_bijective() {
+        assert_eq!(MANOONCHAI_MAP.len(), 94);
+        let en_set: HashSet<char> = MANOONCHAI_MAP.iter().map(|&(e, _)| e).collect();
+        let th_set: HashSet<char> = MANOONCHAI_MAP.iter().map(|&(_, t)| t).collect();
+        assert_eq!(en_set.len(), 94, "duplicate English key in Manoonchai");
+        assert_eq!(th_set.len(), 94, "duplicate Thai char in Manoonchai");
     }
 }

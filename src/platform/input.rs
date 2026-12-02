@@ -279,6 +279,26 @@ pub fn replace_selection(transform: &dyn Fn(&str) -> String) -> Result<Option<St
     Ok(Some(converted))
 }
 
+/// Reads `CF_UNICODETEXT` from the clipboard, transforms it, writes it back, and pastes (`Ctrl+V`).
+pub fn paste_transformed(
+    transform: &mut dyn FnMut(&str) -> Option<(String, crate::models::LayoutId)>,
+) -> Result<Option<(String, String, crate::models::LayoutId)>> {
+    let Some(original) = read_clipboard_text()? else {
+        return Ok(None);
+    };
+    if original.is_empty() {
+        return Ok(None);
+    }
+
+    let Some((converted, target_layout)) = transform(&original) else {
+        return Ok(None);
+    };
+
+    write_clipboard_text(&converted)?;
+    send_ctrl_chord(VK_V).context("failed to send Ctrl+V")?;
+    Ok(Some((original, converted, target_layout)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

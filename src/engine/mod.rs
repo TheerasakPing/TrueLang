@@ -4,6 +4,8 @@ mod detector;
 mod keymap;
 pub mod lexicon;
 
+pub use detector::is_code_token;
+
 use crate::models::{
     AppAction, Config, DictionaryEntry, DictionaryKind, LayoutId, SmartRulesConfig,
 };
@@ -85,6 +87,7 @@ impl TrueLangEngine {
             && config.smart_rules.auto_capitalize
             && current_layout == LayoutId::EnUs
             && !detector::is_ignored_token(word)
+            && !(config.smart_rules.ide_smart_mode && detector::is_code_token(word))
             && let Some(capitalized) = capitalize_first_ascii(word)
         {
             return SwitchDecision::Convert {
@@ -112,6 +115,10 @@ impl TrueLangEngine {
         if let Some(proc_name) = active_process
             && is_process_excluded(proc_name, &config.app_rules)
         {
+            return SwitchDecision::Keep;
+        }
+
+        if config.smart_rules.ide_smart_mode && detector::is_code_token(word) {
             return SwitchDecision::Keep;
         }
 
@@ -226,6 +233,10 @@ impl LayoutEngine for TrueLangEngine {
                 target_layout: LayoutId::EnUs,
                 replacement: fixed,
             };
+        }
+
+        if smart_rules.ide_smart_mode && detector::is_code_token(word) {
+            return SwitchDecision::Keep;
         }
 
         if let Some(target_layout) = self.detect_intended_layout(word, thai_layout)
@@ -727,5 +738,181 @@ mod tests {
                 "normal TH token {th_partial:?} must not trigger mid-word"
             );
         }
+    }
+
+    #[test]
+    fn manoonchai_bidirectional_and_cross_layout_roundtrip() {
+        let eng = engine();
+        let en = "`1234567890-=~!@#$%^&*()_+qwertyuiop[]\\QWERTYUIOP{}|asdfghjkl;'ASDFGHJKL:\"zxcvbnm,./ZXCVBNM<>?";
+        let mn = eng.convert(en, LayoutId::EnUs, LayoutId::ThManoonchai);
+        assert_eq!(eng.convert(&mn, LayoutId::ThManoonchai, LayoutId::EnUs), en);
+
+        // Known Thai word "สวัสดี" <-> "t;ut,m" in Manoonchai
+        assert_eq!(
+            eng.convert("t;ut,m", LayoutId::EnUs, LayoutId::ThManoonchai),
+            "สวัสดี"
+        );
+        assert_eq!(
+            eng.convert("สวัสดี", LayoutId::ThManoonchai, LayoutId::EnUs),
+            "t;ut,m"
+        );
+
+        // Known English word "hello" <-> "อห้้ิ" in Manoonchai
+        assert_eq!(
+            eng.convert("hello", LayoutId::EnUs, LayoutId::ThManoonchai),
+            "อห้้ิ"
+        );
+        assert_eq!(
+            eng.convert("อห้้ิ", LayoutId::ThManoonchai, LayoutId::EnUs),
+            "hello"
+        );
+
+        // Cross-layout Kedmanee <-> Manoonchai and Pattachote <-> Manoonchai via physical key
+        let kd = eng.convert("hello", LayoutId::EnUs, LayoutId::ThKedmanee);
+        let via_mn = eng.convert(&kd, LayoutId::ThKedmanee, LayoutId::ThManoonchai);
+        assert_eq!(via_mn, "อห้้ิ");
+        assert_eq!(
+            eng.convert(&via_mn, LayoutId::ThManoonchai, LayoutId::ThKedmanee),
+            kd
+        );
+
+        let pt = eng.convert("hello", LayoutId::EnUs, LayoutId::ThPattachote);
+        let pt_to_mn = eng.convert(&pt, LayoutId::ThPattachote, LayoutId::ThManoonchai);
+        assert_eq!(pt_to_mn, "อห้้ิ");
+        assert_eq!(
+            eng.convert(&pt_to_mn, LayoutId::ThManoonchai, LayoutId::ThPattachote),
+            pt
+        );
+    }
+
+    #[test]
+    fn manoonchai_detect_intended_layout_and_evaluate_word() {
+        let eng = engine();
+        let rules = SmartRulesConfig::default();
+
+        assert_eq!(
+            eng.detect_intended_layout("t;ut,m", LayoutId::ThManoonchai),
+            Some(LayoutId::ThManoonchai)
+        );
+        assert_eq!(
+            eng.detect_intended_layout("อห้้ิ", LayoutId::ThManoonchai),
+            Some(LayoutId::EnUs)
+        );
+        assert_eq!(
+            eng.evaluate_word(
+                "t;ut,m",
+                LayoutId::EnUs,
+                LayoutId::ThManoonchai,
+                &rules,
+                &[]
+            ),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::ThManoonchai,
+                replacement: String::from("สวัสดี"),
+            }
+        );
+        assert_eq!(
+            eng.evaluate_word(
+                "อห้้ิ",
+                LayoutId::ThManoonchai,
+                LayoutId::ThManoonchai,
+                &rules,
+                &[]
+            ),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::EnUs,
+                replacement: String::from("hello"),
+            }
+        );
+    }
+
+    #[test]
+    fn is_code_token_detects_dev_tokens_and_ignores_normal_words() {
+        for code in [
+            "myVarName",
+            "getUserID",
+            "MyClass",
+            "LayoutId",
+            "user_id",
+            "MAX_LEN",
+            "--release",
+            "-v",
+            "-O2",
+            "std::mem",
+            "foo.bar",
+            "println!",
+            "0x1A",
+            "0xdead_beef",
+            "0b1010",
+            "0o755",
+        ] {
+            assert!(is_code_token(code), "{code:?} should be a code token");
+        }
+
+        for non_code in [
+            "",
+            "a",
+            "hello",
+            "Hello",
+            "WORLD",
+            "hELLO",
+            "tEST",
+            "l;ylfu",
+            "t;ut,m",
+            "สวัสดี",
+            "้ำสสน",
+        ] {
+            assert!(
+                !is_code_token(non_code),
+                "{non_code:?} should not be a code token"
+            );
+        }
+    }
+
+    #[test]
+    fn ide_smart_mode_protects_code_tokens_when_enabled() {
+        let eng = engine();
+        let mut rules = SmartRulesConfig {
+            ide_smart_mode: true,
+            ..SmartRulesConfig::default()
+        };
+
+        for token in [
+            "myVarName",
+            "LayoutId",
+            "user_id",
+            "MAX_LEN",
+            "--release",
+            "-v",
+            "std::mem",
+            "foo.bar",
+            "println!",
+            "0x1A",
+        ] {
+            assert_eq!(
+                eng.evaluate_word(token, LayoutId::EnUs, LayoutId::ThKedmanee, &rules, &[]),
+                SwitchDecision::Keep,
+                "code token {token:?} should be kept when ide_smart_mode is enabled"
+            );
+        }
+
+        // CapsLock inversion still works with ide_smart_mode enabled
+        assert_eq!(
+            eng.evaluate_word("hELLO", LayoutId::EnUs, LayoutId::ThKedmanee, &rules, &[]),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::EnUs,
+                replacement: String::from("Hello"),
+            }
+        );
+
+        // When ide_smart_mode is disabled, `-v` (which is "ขอ" in Kedmanee) can convert
+        rules.ide_smart_mode = false;
+        assert_eq!(
+            eng.evaluate_word("-v", LayoutId::EnUs, LayoutId::ThKedmanee, &rules, &[]),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::ThKedmanee,
+                replacement: String::from("ขอ"),
+            }
+        );
     }
 }

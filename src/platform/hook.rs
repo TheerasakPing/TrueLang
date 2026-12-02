@@ -35,6 +35,7 @@ pub struct HotkeySet {
     pub toggle_pause: Option<HotkeyBinding>,
     pub switch_layout: Option<HotkeyBinding>,
     pub undo_last: Option<HotkeyBinding>,
+    pub paste_fix: Option<HotkeyBinding>,
 }
 
 /// Tracks clean Shift taps (pressed and released without another key in between).
@@ -153,6 +154,22 @@ pub const fn is_shift_vk(vk_code: u32) -> bool {
 #[must_use]
 pub const fn matches_hotkey(binding: &HotkeyBinding, vk_code: u32, modifiers: u32) -> bool {
     binding.vk_code == vk_code && binding.modifiers == modifiers
+}
+
+/// Returns `true` when `(vk_code, modifiers)` matches any registered binding in `hotkeys`.
+#[must_use]
+pub fn matches_any_hotkey(hotkeys: &HotkeySet, vk_code: u32, modifiers: u32) -> bool {
+    [
+        hotkeys.last_word.as_ref(),
+        hotkeys.selection.as_ref(),
+        hotkeys.toggle_pause.as_ref(),
+        hotkeys.switch_layout.as_ref(),
+        hotkeys.undo_last.as_ref(),
+        hotkeys.paste_fix.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|binding| matches_hotkey(binding, vk_code, modifiers))
 }
 
 /// Returns `true` when `Shift + Backspace` should swallow `VK_BACK` and convert the last word.
@@ -389,18 +406,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
 
             if !is_shift {
                 let mods = current_modifiers();
-                let matched_hotkey = shared.hotkeys.try_lock().is_ok_and(|hk| {
-                    [
-                        hk.last_word.as_ref(),
-                        hk.selection.as_ref(),
-                        hk.toggle_pause.as_ref(),
-                        hk.switch_layout.as_ref(),
-                        hk.undo_last.as_ref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|b| matches_hotkey(b, kbd.vkCode, mods))
-                });
+                let matched_hotkey = shared
+                    .hotkeys
+                    .try_lock()
+                    .is_ok_and(|hk| matches_any_hotkey(&hk, kbd.vkCode, mods));
 
                 if matched_hotkey {
                     if let Ok(mut sb) = shared.space_backspace.try_lock() {
@@ -516,6 +525,22 @@ mod tests {
 
         assert!(matches_hotkey(&ctrl_alt_p, 0x50, MOD_CONTROL | MOD_ALT));
         assert!(!matches_hotkey(&ctrl_alt_p, 0x50, MOD_ALT | MOD_SHIFT));
+    }
+
+    #[test]
+    fn paste_fix_hotkey_matches_ctrl_shift_v() {
+        let hotkeys = HotkeySet {
+            paste_fix: Some(HotkeyBinding {
+                modifiers: MOD_CONTROL | MOD_SHIFT,
+                vk_code: 0x56,
+                display: String::from("Ctrl+Shift+V"),
+            }),
+            ..HotkeySet::default()
+        };
+
+        assert!(matches_any_hotkey(&hotkeys, 0x56, MOD_CONTROL | MOD_SHIFT));
+        assert!(!matches_any_hotkey(&hotkeys, 0x56, MOD_CONTROL));
+        assert!(!matches_any_hotkey(&hotkeys, 0x43, MOD_CONTROL | MOD_SHIFT));
     }
 
     #[test]

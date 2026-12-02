@@ -72,6 +72,7 @@ impl RuntimeHandle {
             &config.hotkey_switch_layout,
             &config.hotkey_undo_last,
         );
+        platform.set_paste_fix_hotkey(&config.hotkey_paste_fix);
         let hook_rx = platform.subscribe_events();
         let _ = platform.install_keyboard_hook();
         let tray_rx = platform.install_tray().ok();
@@ -347,6 +348,7 @@ fn sync_foreground_process(
                 layout,
                 proc_name.to_owned(),
                 guard.config.show_floating_hud,
+                guard.config.hud_position,
                 guard.config.sound_feedback,
             ))
         } else {
@@ -354,10 +356,10 @@ fn sync_foreground_process(
         }
     };
 
-    if let Some((layout, proc_name, show_hud, play_sound)) = switch_info {
+    if let Some((layout, proc_name, show_hud, hud_position, play_sound)) = switch_info {
         let _ = platform.switch_layout(layout);
         if show_hud {
-            platform.show_hud(layout.label(), &proc_name);
+            platform.show_hud_at(layout.label(), &proc_name, hud_position);
         }
         if play_sound {
             platform.play_feedback_sound();
@@ -398,7 +400,7 @@ fn handle_tray_command(
             let _ = storage.save_config(&config_to_save);
         }
         TrayCommand::SwitchLayout(layout) => {
-            let (config_to_save, show_hud, play_sound) = {
+            let (config_to_save, show_hud, hud_position, play_sound) = {
                 let mut guard = shared
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -413,6 +415,7 @@ fn handle_tray_command(
                 (
                     config_to_save,
                     guard.config.show_floating_hud,
+                    guard.config.hud_position,
                     guard.config.sound_feedback,
                 )
             };
@@ -421,7 +424,7 @@ fn handle_tray_command(
             }
             let _ = platform.switch_layout(layout);
             if show_hud {
-                platform.show_hud(layout.label(), "Switched from tray");
+                platform.show_hud_at(layout.label(), "Switched from tray", hud_position);
             }
             if play_sound {
                 platform.play_feedback_sound();
@@ -496,7 +499,7 @@ fn handle_hook_event(
                 let _ = platform.switch_layout(next);
                 update_cached_layout(ctx, next);
                 if config.show_floating_hud {
-                    platform.show_hud(next.label(), "Double-Shift switch");
+                    platform.show_hud_at(next.label(), "Double-Shift switch", config.hud_position);
                 }
                 if config.sound_feedback {
                     platform.play_feedback_sound();
@@ -829,14 +832,19 @@ fn convert_word_by_shortcut(
             from_layout: from,
             trailing_boundary: None,
         });
-        let (show_hud, play_sound) = {
+        let (show_hud, hud_position, play_sound) = {
             let guard = shared.lock().expect("shared runtime mutex poisoned");
-            (guard.config.show_floating_hud, guard.config.sound_feedback)
+            (
+                guard.config.show_floating_hud,
+                guard.config.hud_position,
+                guard.config.sound_feedback,
+            )
         };
         if show_hud {
-            platform.show_hud(
+            platform.show_hud_at(
                 &format!("{} -> {}", from.short_code(), target.short_code()),
                 &format!("{word} -> {replacement}"),
+                hud_position,
             );
         }
         if play_sound {
@@ -877,7 +885,7 @@ fn handle_hotkey(
         let _ = platform.switch_layout(next);
         update_cached_layout(ctx, next);
         if config.show_floating_hud {
-            platform.show_hud(next.label(), "Manual layout switch");
+            platform.show_hud_at(next.label(), "Manual layout switch", config.hud_position);
         }
         if config.sound_feedback {
             platform.play_feedback_sound();
@@ -944,8 +952,85 @@ fn handle_hotkey(
         && modifiers == config.hotkey_undo_last.modifiers
     {
         handle_undo_last_hotkey(shared, platform, storage, ctx);
+    } else if vk_code == config.hotkey_paste_fix.vk_code
+        && modifiers == config.hotkey_paste_fix.modifiers
+    {
+        handle_paste_fix_hotkey(
+            config,
+            active_layout,
+            active_proc,
+            shared,
+            platform,
+            storage,
+            ctx.stats_tx.as_ref(),
+            engine,
+        );
     }
     let _ = active_layout;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_paste_fix_hotkey(
+    config: &Config,
+    active_layout: LayoutId,
+    active_proc: Option<&str>,
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    platform: &dyn PlatformAdapter,
+    storage: &dyn StorageBackend,
+    stats_tx: Option<&mpsc::Sender<Stats>>,
+    engine: &TrueLangEngine,
+) {
+    let thai = config.active_thai_layout;
+    let current = platform.active_layout().unwrap_or(active_layout);
+    let mut from_layout = current;
+
+    let result = platform.paste_transformed(&mut |clipboard_text| {
+        let target = engine
+            .detect_intended_layout(clipboard_text, thai)
+            .unwrap_or(if current == LayoutId::EnUs {
+                thai
+            } else {
+                LayoutId::EnUs
+            });
+        let from = if target == LayoutId::EnUs {
+            thai
+        } else {
+            LayoutId::EnUs
+        };
+        from_layout = from;
+        let converted = engine.convert(clipboard_text, from, target);
+        Some((converted, target))
+    });
+
+    if let Ok(Some((original, converted, target_layout))) = result
+        && !original.is_empty()
+    {
+        record_event(
+            shared,
+            storage,
+            stats_tx,
+            CorrectionSource::HotkeySelection,
+            from_layout,
+            target_layout,
+            original,
+            converted,
+            active_proc,
+        );
+        if config.show_floating_hud {
+            platform.show_hud_at(
+                &format!(
+                    "{} -> {}",
+                    from_layout.short_code(),
+                    target_layout.short_code()
+                ),
+                "Paste & Fix",
+                config.hud_position,
+            );
+        }
+        if config.sound_feedback {
+            platform.play_feedback_sound();
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1002,9 +1087,10 @@ fn handle_selection_hotkey(
             active_proc,
         );
         if config.show_floating_hud {
-            platform.show_hud(
+            platform.show_hud_at(
                 &format!("{} -> {}", from.short_code(), target_layout.short_code()),
                 "Selection converted",
+                config.hud_position,
             );
         }
         if config.sound_feedback {
@@ -1035,7 +1121,7 @@ fn handle_undo_last_hotkey(
         ctx.word_buf.clear();
         ctx.last_word_before_space = None;
 
-        let (show_hud, play_sound) = {
+        let (show_hud, hud_position, play_sound) = {
             let mut guard = shared.lock().expect("shared runtime mutex poisoned");
             guard.active_layout = last.from_layout;
             let _ = JsonStorage::mark_undone(&mut guard.stats, last.id);
@@ -1058,13 +1144,18 @@ fn handle_undo_last_hotkey(
                 let _ = storage.save_config(&guard.config);
             }
             guard.dirty_ui = true;
-            (guard.config.show_floating_hud, guard.config.sound_feedback)
+            (
+                guard.config.show_floating_hud,
+                guard.config.hud_position,
+                guard.config.sound_feedback,
+            )
         };
 
         if show_hud {
-            platform.show_hud(
+            platform.show_hud_at(
                 "Undone",
                 &format!("{} -> {}", last.converted, last.original),
+                hud_position,
             );
         }
         if play_sound {
@@ -1123,18 +1214,23 @@ fn apply_switch_decision(
                         trailing_boundary,
                     });
                 }
-                let (show_hud, play_sound) = {
+                let (show_hud, hud_position, play_sound) = {
                     let guard = shared.lock().expect("shared runtime mutex poisoned");
-                    (guard.config.show_floating_hud, guard.config.sound_feedback)
+                    (
+                        guard.config.show_floating_hud,
+                        guard.config.hud_position,
+                        guard.config.sound_feedback,
+                    )
                 };
                 if show_hud {
-                    platform.show_hud(
+                    platform.show_hud_at(
                         &format!(
                             "{} -> {}",
                             from_layout.short_code(),
                             target_layout.short_code()
                         ),
                         &format!("{original} -> {replacement}"),
+                        hud_position,
                     );
                 }
                 if play_sound {
@@ -1160,12 +1256,20 @@ fn apply_switch_decision(
                     replacement.clone(),
                     active_proc,
                 );
-                let (show_hud, play_sound) = {
+                let (show_hud, hud_position, play_sound) = {
                     let guard = shared.lock().expect("shared runtime mutex poisoned");
-                    (guard.config.show_floating_hud, guard.config.sound_feedback)
+                    (
+                        guard.config.show_floating_hud,
+                        guard.config.hud_position,
+                        guard.config.sound_feedback,
+                    )
                 };
                 if show_hud {
-                    platform.show_hud("Snippet expanded", &format!("{original} -> {replacement}"));
+                    platform.show_hud_at(
+                        "Snippet expanded",
+                        &format!("{original} -> {replacement}"),
+                        hud_position,
+                    );
                 }
                 if play_sound {
                     platform.play_feedback_sound();
@@ -1288,6 +1392,9 @@ mod tests {
             Ok(())
         }
         fn show_hud(&self, title: &str, subtitle: &str) {
+            self.show_hud_at(title, subtitle, crate::models::HudPosition::BottomRight);
+        }
+        fn show_hud_at(&self, title: &str, subtitle: &str, _position: crate::models::HudPosition) {
             self.hud_messages
                 .lock()
                 .expect("hud")

@@ -54,7 +54,7 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(render_input_panel(view, t, cx))
         .child(render_output_panel(view, t, cx))
         .into_any_element()
@@ -71,16 +71,17 @@ fn render_input_panel(
         .map_or(tr(lang, "Waiting", "รอข้อความ"), LayoutId::short_code);
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .child(section_header(
                     tr(lang, "Source input", "ข้อความต้นทาง"),
                     Some(
@@ -124,18 +125,18 @@ fn render_samples_bar(
     cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     div()
-        .pt(px(8.0))
+        .pt(px(4.0))
         .border_t_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(px(2.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .children(
                     SAMPLES
                         .into_iter()
@@ -288,17 +289,19 @@ fn render_output_panel(
     };
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(render_output_header(lang, t, cx))
         .child(
             div()
                 .w_full()
-                .min_h(px(72.0))
-                .p(px(8.0))
-                .rounded(px(6.0))
+                .min_h(px(48.0))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
                 .bg(rgb(t.bg_canvas))
                 .border_1()
                 .border_color(rgb(t.border_hairline))
@@ -308,7 +311,7 @@ fn render_output_panel(
         )
         .child(
             div()
-                .pt(px(8.0))
+                .pt(px(4.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .flex()

@@ -45,14 +45,14 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .child(div().flex().items_center().gap(px(4.0)).children(
+                .gap(px(4.0))
+                .child(div().flex().items_center().gap(px(2.0)).children(
                     sub_tabs.into_iter().enumerate().map(|(idx, (tab, label))| {
                         let active = view.workbench_tab == tab;
                         sub_pill_button(

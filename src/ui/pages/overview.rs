@@ -67,7 +67,7 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(kpi_stat_strip(kpis, t))
         .child(render_breakdown_card(view, t))
         .child(render_engine_controls_card(view, en_lex, th_lex, t, cx))
@@ -150,10 +150,11 @@ fn render_breakdown_card(view: &TrueLangView, t: ThemeTokens) -> AnyElement {
     ];
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -193,7 +194,7 @@ fn render_lexicon_coverage(
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(2.0))
         .child(
             div()
                 .flex()
@@ -246,7 +247,7 @@ fn render_quick_toggles_row1(
     div()
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(quick_toggle_cell(
             tr(lang, "Auto-Switch", "สลับอัตโนมัติ"),
             toggle_switch(
@@ -286,18 +287,18 @@ fn render_quick_toggles_grid(
 ) -> AnyElement {
     let lang = view.config.ui_language;
     div()
-        .pt(px(8.0))
+        .pt(px(4.0))
         .border_t_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(2.0))
         .child(render_quick_toggles_row1(view, t, cx))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(4.0))
                 .child(quick_toggle_cell(
                     "Space+BS",
                     toggle_switch(
@@ -334,7 +335,7 @@ fn render_quick_toggles_grid(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(px(4.0))
                 .child(quick_toggle_cell(
                     tr(lang, "Floating HUD", "ป้ายลอย HUD"),
                     toggle_switch(
@@ -373,10 +374,11 @@ fn render_engine_controls_card(
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -407,7 +409,7 @@ fn quick_toggle_cell(label: &'static str, control: AnyElement, t: ThemeTokens) -
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(
             div()
                 .text_xs()
@@ -434,10 +436,11 @@ fn render_recent_activity_card(
         .collect();
 
     let mut card = telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -463,7 +466,7 @@ fn render_recent_activity_card(
     if recent.is_empty() {
         card = card.child(
             div()
-                .py(px(12.0))
+                .py(px(6.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .text_xs()
@@ -515,18 +518,19 @@ fn render_recent_row(
 
     div()
         .id(("overview-recent-row", idx))
-        .pt(px(6.0))
+        .min_h(px(20.0))
+        .py(px(1.5))
         .border_t_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(2.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(3.0))
                 .min_w(px(0.0))
                 .flex_1()
                 .child(status_badge(badge_label, badge_tone, t))

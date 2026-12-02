@@ -20,7 +20,7 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     let mut root = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(render_add_entry_panel(view, t, cx))
         .child(render_entries_panel(view, t, cx));
 
@@ -42,7 +42,7 @@ fn render_add_entry_panel(
         (DictionaryKind::Snippet, tr(lang, "Snippet", "ข้อความย่อ")),
     ];
 
-    let mut inputs_col = div().flex().flex_col().gap(px(6.0)).child(text_input_box(
+    let mut inputs_col = div().flex().flex_col().gap(px(4.0)).child(text_input_box(
         "dict-trigger-input",
         &view.dict_trigger_input,
         tr(
@@ -73,10 +73,11 @@ fn render_add_entry_panel(
     }
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(3.0))
         .child(section_header(
             tr(lang, "Add dictionary entry", "เพิ่มรายการพจนานุกรม"),
             Some(
@@ -95,8 +96,8 @@ fn render_add_entry_panel(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .child(div().flex().items_center().gap(px(4.0)).children(
+                .gap(px(4.0))
+                .child(div().flex().items_center().gap(px(2.0)).children(
                     kinds.into_iter().enumerate().map(|(idx, (kind, label))| {
                         let active = view.dict_kind_draft == kind;
                         div()
@@ -170,10 +171,11 @@ fn render_entries_panel(
 
     let mut panel = telemetry_card(t).flex().flex_col().overflow_hidden().child(
         div()
-            .p(px(12.0))
+            .px(px(8.0))
+            .py(px(5.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(3.0))
             .child(
                 div()
                     .flex()
@@ -193,8 +195,8 @@ fn render_entries_panel(
         if filtered.is_empty() {
             panel = panel.child(
                 div()
-                    .px(px(12.0))
-                    .py(px(14.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
                     .border_t_1()
                     .border_color(rgb(t.border_hairline))
                     .text_xs()
@@ -243,7 +245,7 @@ fn render_entries_toolbar(
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(text_input_box(
             "dict-search-input",
             &view.dict_search,
@@ -304,8 +306,8 @@ fn render_builtin_lexicon_panel(
 
     let mut panel = telemetry_card(t).flex().flex_col().overflow_hidden().child(
         div()
-            .px(px(12.0))
-            .py(px(10.0))
+            .px(px(8.0))
+            .py(px(5.0))
             .flex()
             .items_center()
             .justify_between()
@@ -320,8 +322,8 @@ fn render_builtin_lexicon_panel(
     if matches.is_empty() {
         panel = panel.child(
             div()
-                .px(px(12.0))
-                .py(px(14.0))
+                .px(px(8.0))
+                .py(px(5.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .text_xs()
@@ -365,7 +367,9 @@ fn render_lexicon_row(
 ) -> AnyElement {
     let (badge, tone) = match layout {
         LayoutId::EnUs => ("EN", StatusTone::Neutral),
-        LayoutId::ThKedmanee | LayoutId::ThPattachote => ("TH", StatusTone::Accent),
+        LayoutId::ThKedmanee | LayoutId::ThPattachote | LayoutId::ThManoonchai => {
+            ("TH", StatusTone::Accent)
+        }
     };
     let copied_notice = tr(lang, "Copied lexicon word", "คัดลอกคำศัพท์แล้ว");
 
@@ -452,7 +456,7 @@ fn render_entry_row(
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(px(6.0))
+                .gap(px(2.0))
                 .child(toggle_switch(
                     ("dict-toggle", idx),
                     entry.enabled,

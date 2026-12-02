@@ -20,6 +20,164 @@ pub fn is_ignored_token(token: &str) -> bool {
     false
 }
 
+/// Returns `true` if `word` looks like a developer / IDE / CLI token that should not be auto-converted.
+///
+/// Detects `camelCase`, `PascalCase` with internal uppercase, `snake_case`, `SCREAMING_SNAKE`,
+/// CLI flags (`--release`, `-v`), path/namespace/method/macro tokens (`std::mem`, `foo.bar`,
+/// `println!`), and hex/binary/octal literals (`0x1A`).
+#[must_use]
+pub fn is_code_token(word: &str) -> bool {
+    let trimmed = word.trim();
+    if trimmed.len() < 2 || !trimmed.is_ascii() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+
+    is_hex_or_radix_literal(trimmed)
+        || is_cli_flag(trimmed)
+        || is_snake_or_screaming_snake(trimmed)
+        || is_namespace_or_method_or_macro(trimmed)
+        || is_camel_or_pascal_code_ident(trimmed)
+}
+
+fn is_ascii_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_hex_or_radix_literal(s: &str) -> bool {
+    if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_hexdigit() || c == '_')
+            && rest.chars().any(|c| c.is_ascii_hexdigit());
+    }
+    if let Some(rest) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        return !rest.is_empty()
+            && rest.chars().all(|c| matches!(c, '0' | '1' | '_'))
+            && rest.chars().any(|c| matches!(c, '0' | '1'));
+    }
+    if let Some(rest) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        return !rest.is_empty()
+            && rest.chars().all(|c| matches!(c, '0'..='7' | '_'))
+            && rest.chars().any(|c| matches!(c, '0'..='7'));
+    }
+    false
+}
+
+fn is_cli_flag(s: &str) -> bool {
+    if let Some(rest) = s.strip_prefix("--") {
+        return !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && rest.chars().any(|c| c.is_ascii_alphabetic());
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        return (1..=3).contains(&rest.len())
+            && rest.chars().all(|c| c.is_ascii_alphanumeric())
+            && rest.chars().any(|c| c.is_ascii_alphabetic());
+    }
+    false
+}
+
+fn is_snake_or_screaming_snake(s: &str) -> bool {
+    s.contains('_')
+        && s.chars().any(|c| c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_namespace_or_method_or_macro(s: &str) -> bool {
+    if s.contains("::") {
+        let parts: Vec<&str> = s.split("::").collect();
+        return parts.len() >= 2
+            && parts.iter().all(|part| {
+                let clean = part.strip_suffix("()").unwrap_or(part);
+                is_ascii_ident(clean)
+            });
+    }
+
+    if let Some(stem) = s.strip_suffix('!') {
+        return stem.len() >= 2
+            && stem.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && stem
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    }
+
+    if s.contains('.') {
+        let parts: Vec<&str> = s.split('.').collect();
+        return parts.len() >= 2
+            && parts.iter().enumerate().all(|(idx, part)| {
+                let clean = if idx + 1 == parts.len() {
+                    part.strip_suffix("()").unwrap_or(part)
+                } else {
+                    part
+                };
+                is_ascii_ident(clean)
+            });
+    }
+
+    if let Some((lhs, rhs)) = s.split_once("->").or_else(|| s.split_once("=>")) {
+        return !lhs.is_empty() && !rhs.is_empty();
+    }
+
+    if let Some(stem) = s.strip_suffix("()") {
+        return is_ascii_ident(stem);
+    }
+
+    false
+}
+
+fn is_camel_or_pascal_code_ident(s: &str) -> bool {
+    if !s.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+
+    if first.is_ascii_lowercase() {
+        let mut saw_upper = false;
+        let mut lower_before_upper = 1usize;
+        let mut lower_after_upper = false;
+
+        for ch in chars {
+            if ch.is_ascii_uppercase() {
+                saw_upper = true;
+            } else if ch.is_ascii_lowercase() {
+                if saw_upper {
+                    lower_after_upper = true;
+                } else {
+                    lower_before_upper += 1;
+                }
+            }
+        }
+
+        saw_upper && (lower_after_upper || lower_before_upper >= 2)
+    } else {
+        let mut saw_lower = false;
+        let mut saw_internal_upper = false;
+
+        for ch in chars {
+            if ch.is_ascii_lowercase() {
+                saw_lower = true;
+            } else if ch.is_ascii_uppercase() {
+                saw_internal_upper = true;
+            }
+        }
+
+        saw_lower && saw_internal_upper
+    }
+}
+
 /// Infers the most likely intended layout for a mistyped token, or `None` if already valid/ambiguous.
 #[must_use]
 pub fn detect_intended_layout(token: &str, thai_layout: LayoutId) -> Option<LayoutId> {

@@ -15,6 +15,8 @@ pub enum LayoutId {
     ThKedmanee,
     /// Thai Pattachote (ergonomic Thai layout).
     ThPattachote,
+    /// Thai Manoonchai (modern data-driven Thai layout).
+    ThManoonchai,
 }
 
 impl LayoutId {
@@ -25,6 +27,7 @@ impl LayoutId {
             Self::EnUs => "EN",
             Self::ThKedmanee => "TH-K",
             Self::ThPattachote => "TH-P",
+            Self::ThManoonchai => "TH-M",
         }
     }
 
@@ -35,6 +38,7 @@ impl LayoutId {
             Self::EnUs => "English (QWERTY)",
             Self::ThKedmanee => "Thai (Kedmanee)",
             Self::ThPattachote => "Thai (Pattachote)",
+            Self::ThManoonchai => "Thai Manoonchai",
         }
     }
 
@@ -43,10 +47,19 @@ impl LayoutId {
     pub const fn windows_klid(self) -> &'static str {
         match self {
             Self::EnUs => "00000409",
-            Self::ThKedmanee => "0000041E",
+            Self::ThKedmanee | Self::ThManoonchai => "0000041E",
             Self::ThPattachote => "0001041E",
         }
     }
+}
+
+/// Floating HUD placement preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPosition {
+    #[default]
+    BottomRight,
+    NearCaret,
 }
 
 /// UI color theme preference.
@@ -141,6 +154,9 @@ pub struct SmartRulesConfig {
     pub double_shift_window_ms: u64,
     /// Auto-capitalize first letter after sentence-ending punctuation in English.
     pub auto_capitalize: bool,
+    /// Skip auto-converting developer / IDE code tokens (`camelCase`, `snake_case`, CLI flags, hex, etc.).
+    #[serde(default = "default_true")]
+    pub ide_smart_mode: bool,
 }
 
 impl Default for SmartRulesConfig {
@@ -153,6 +169,7 @@ impl Default for SmartRulesConfig {
             double_shift_toggle: true,
             double_shift_window_ms: 350,
             auto_capitalize: false,
+            ide_smart_mode: true,
         }
     }
 }
@@ -197,6 +214,14 @@ fn default_hotkey_undo_last() -> HotkeyBinding {
     }
 }
 
+fn default_hotkey_paste_fix() -> HotkeyBinding {
+    HotkeyBinding {
+        modifiers: 0x0002 | 0x0004, // Ctrl + Shift
+        vk_code: 0x56,              // V
+        display: String::from("Ctrl+Shift+V"),
+    }
+}
+
 /// Full persisted application configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -220,8 +245,14 @@ pub struct Config {
     /// Hotkey to undo the most recent automatic layout switch.
     #[serde(default = "default_hotkey_undo_last")]
     pub hotkey_undo_last: HotkeyBinding,
+    /// Hotkey to convert clipboard text and paste it immediately.
+    #[serde(default = "default_hotkey_paste_fix")]
+    pub hotkey_paste_fix: HotkeyBinding,
     /// Show the compact floating HUD badge on layout switch or correction.
     pub show_floating_hud: bool,
+    /// Floating HUD placement preference.
+    #[serde(default)]
+    pub hud_position: HudPosition,
     /// Play a short audio click on conversions, layout switches, and undo.
     #[serde(default)]
     pub sound_feedback: bool,
@@ -248,7 +279,9 @@ impl Default for Config {
             hotkey_toggle_pause: default_hotkey_toggle_pause(),
             hotkey_switch_layout: default_hotkey_switch_layout(),
             hotkey_undo_last: default_hotkey_undo_last(),
+            hotkey_paste_fix: default_hotkey_paste_fix(),
             show_floating_hud: true,
+            hud_position: HudPosition::default(),
             sound_feedback: false,
             auto_switch_enabled: true,
             smart_rules: SmartRulesConfig::default(),
@@ -322,6 +355,11 @@ mod tests {
         assert_eq!(cfg.hotkey_undo_last.vk_code, 0x5A);
         assert_eq!(cfg.hotkey_undo_last.modifiers, 0x0002 | 0x0001);
         assert_eq!(cfg.hotkey_undo_last.display, "Ctrl+Alt+Z");
+        assert_eq!(cfg.hotkey_paste_fix.vk_code, 0x56);
+        assert_eq!(cfg.hotkey_paste_fix.modifiers, 0x0002 | 0x0004);
+        assert_eq!(cfg.hotkey_paste_fix.display, "Ctrl+Shift+V");
+        assert_eq!(cfg.hud_position, HudPosition::BottomRight);
+        assert!(cfg.smart_rules.ide_smart_mode);
         assert!(!cfg.sound_feedback);
     }
 
@@ -354,10 +392,41 @@ mod tests {
         assert_eq!(cfg.hotkey_switch_layout.vk_code, 0x20);
         assert_eq!(cfg.hotkey_undo_last.display, "Ctrl+Alt+Z");
         assert_eq!(cfg.hotkey_undo_last.vk_code, 0x5A);
+        assert_eq!(cfg.hotkey_paste_fix.display, "Ctrl+Shift+V");
+        assert_eq!(cfg.hotkey_paste_fix.vk_code, 0x56);
+        assert_eq!(cfg.hotkey_paste_fix.modifiers, 0x0002 | 0x0004);
+        assert_eq!(cfg.hud_position, HudPosition::BottomRight);
         assert!(!cfg.sound_feedback);
         assert_eq!(cfg.ui_language, UiLanguage::En);
         assert!(cfg.smart_rules.instant_mid_word_switch);
         assert!(cfg.smart_rules.shift_backspace_convert);
+        assert!(cfg.smart_rules.ide_smart_mode);
+    }
+
+    #[test]
+    fn manoonchai_and_hud_position_serialize_and_roundtrip() {
+        assert_eq!(LayoutId::ThManoonchai.short_code(), "TH-M");
+        assert_eq!(LayoutId::ThManoonchai.label(), "Thai Manoonchai");
+        assert_eq!(HudPosition::default(), HudPosition::BottomRight);
+
+        let cfg = Config {
+            active_thai_layout: LayoutId::ThManoonchai,
+            hud_position: HudPosition::NearCaret,
+            smart_rules: SmartRulesConfig {
+                ide_smart_mode: false,
+                ..SmartRulesConfig::default()
+            },
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("config should serialize");
+        assert!(json.contains("\"active_thai_layout\":\"th_manoonchai\""));
+        assert!(json.contains("\"hud_position\":\"near_caret\""));
+        assert!(json.contains("\"ide_smart_mode\":false"));
+
+        let decoded: Config = serde_json::from_str(&json).expect("config should deserialize");
+        assert_eq!(decoded.active_thai_layout, LayoutId::ThManoonchai);
+        assert_eq!(decoded.hud_position, HudPosition::NearCaret);
+        assert!(!decoded.smart_rules.ide_smart_mode);
     }
 
     #[test]

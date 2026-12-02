@@ -24,7 +24,7 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(render_range_toolbar(view, filtered_events.len(), t, cx))
         .child(render_2x3_kpi_card(view, &filtered_events, t))
         .child(render_activity_trend_card(&filtered_events, lang, t))
@@ -69,8 +69,8 @@ fn render_range_toolbar(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
-        .child(div().flex().items_center().gap(px(4.0)).children(
+        .gap(px(4.0))
+        .child(div().flex().items_center().gap(px(2.0)).children(
             ranges.into_iter().enumerate().map(|(idx, (range, label))| {
                 let active = view.analytics_range == range;
                 sub_pill_button(
@@ -89,7 +89,7 @@ fn render_range_toolbar(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .child(quiet_meta(
                     format!("{event_count} {}", tr(lang, "events", "รายการ")),
                     t,
@@ -238,10 +238,11 @@ fn render_2x3_kpi_card(
     let segments = build_analytics_segments(&s, lang, t);
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -272,7 +273,7 @@ fn render_2x3_kpi_card(
         )
         .child(
             div()
-                .pt(px(8.0))
+                .pt(px(3.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .flex()
@@ -308,10 +309,10 @@ fn render_2x3_kpi_card(
         )
         .child(
             div()
-                .pt(px(4.0))
+                .pt(px(2.0))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .child(segmented_bar(&segments, 6.0, t))
                 .child(quiet_meta(
                     format!(
@@ -342,10 +343,11 @@ fn kpi_cell(
 ) -> AnyElement {
     let mut cell = div()
         .flex_1()
-        .px(px(8.0))
+        .px(px(6.0))
+        .py(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(1.0))
         .child(div().text_xs().text_color(rgb(t.text_muted)).child(label))
         .child(
             div()
@@ -382,10 +384,11 @@ fn render_activity_trend_card(
     let max_bucket = buckets.iter().copied().max().unwrap_or(1).max(1);
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -403,7 +406,7 @@ fn render_activity_trend_card(
         )
         .child(if events.is_empty() {
             div()
-                .py(px(12.0))
+                .py(px(4.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .text_xs()
@@ -415,17 +418,17 @@ fn render_activity_trend_card(
                 ))
         } else {
             div()
-                .h(px(56.0))
-                .pt(px(4.0))
+                .h(px(40.0))
+                .pt(px(2.0))
                 .flex()
                 .items_end()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .children(buckets.into_iter().map(|count| {
                     #[allow(clippy::cast_precision_loss)]
                     let h_px = if count == 0 {
                         4.0
                     } else {
-                        ((count as f32 / max_bucket as f32) * 44.0).clamp(6.0, 44.0)
+                        ((count as f32 / max_bucket as f32) * 38.0).clamp(5.0, 38.0)
                     };
                     let bar_color = if count == 0 {
                         t.bg_elevated
@@ -470,10 +473,11 @@ fn render_top_apps_card(
     ];
 
     let mut card = telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -493,7 +497,7 @@ fn render_top_apps_card(
     if rows.is_empty() {
         card = card.child(
             div()
-                .py(px(12.0))
+                .py(px(6.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .text_xs()
@@ -512,12 +516,12 @@ fn render_top_apps_card(
             let bar_color = palette[idx % palette.len()];
 
             div()
-                .pt(px(6.0))
+                .pt(px(2.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .child(
                     div()
                         .flex()
@@ -564,10 +568,11 @@ fn render_daily_summary_card(
     let max_val = items.iter().map(|(_, c)| *c).max().unwrap_or(1).max(1);
 
     let mut card = telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -587,7 +592,7 @@ fn render_daily_summary_card(
     if items.is_empty() {
         card = card.child(
             div()
-                .py(px(12.0))
+                .py(px(6.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
                 .text_xs()
@@ -601,23 +606,23 @@ fn render_daily_summary_card(
     } else {
         card = card.child(
             div()
-                .pt(px(8.0))
+                .pt(px(4.0))
                 .border_t_1()
                 .border_color(rgb(t.border_hairline))
-                .h(px(92.0))
+                .h(px(68.0))
                 .flex()
                 .items_end()
-                .gap(px(8.0))
+                .gap(px(3.0))
                 .children(items.into_iter().map(|(day, count)| {
                     #[allow(clippy::cast_precision_loss)]
-                    let bar_h = ((count as f32 / max_val as f32) * 52.0).clamp(8.0, 52.0);
+                    let bar_h = ((count as f32 / max_val as f32) * 42.0).clamp(6.0, 42.0);
                     div()
                         .flex_1()
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_end()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_xs()

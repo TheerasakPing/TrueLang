@@ -5,6 +5,7 @@ pub mod i18n;
 pub mod pages;
 pub mod runtime;
 pub mod theme;
+pub mod updater;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -122,6 +123,7 @@ pub enum HotkeyTarget {
     TogglePause,
     SwitchLayout,
     UndoLast,
+    PasteFix,
 }
 
 /// Draft action selector for adding a new [`AppRule`].
@@ -130,7 +132,7 @@ pub enum RuleActionDraft {
     #[default]
     AutoSwitch,
     ForceEn,
-    ForceThai,
+    ForceThai(LayoutId),
     Exclude,
 }
 
@@ -187,6 +189,8 @@ pub struct TrueLangView {
     pub confirm_reset_defaults: bool,
     pub status_notice: Option<String>,
     pub foreground_process: Option<String>,
+    pub update_status: Arc<Mutex<updater::UpdateStatus>>,
+    last_observed_update_status: updater::UpdateStatus,
     engine: TrueLangEngine,
     platform: Win32Platform,
     storage: JsonStorage,
@@ -235,6 +239,8 @@ impl TrueLangView {
             confirm_reset_defaults: false,
             status_notice: None,
             foreground_process: None,
+            update_status: Arc::new(Mutex::new(updater::UpdateStatus::Idle)),
+            last_observed_update_status: updater::UpdateStatus::Idle,
             engine: TrueLangEngine::new(),
             platform: Win32Platform::new(),
             storage: JsonStorage::new(storage_paths),
@@ -253,6 +259,12 @@ impl TrueLangView {
     /// Pulls any background state changes (corrections, layout switches, tray commands) into the view.
     /// Returns `(quit_requested, focus_window_requested)`.
     pub fn sync_from_runtime(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+        let current_update = self.current_update_status();
+        if current_update != self.last_observed_update_status {
+            self.last_observed_update_status = current_update;
+            cx.notify();
+        }
+
         let Some(shared) = &self.runtime_shared else {
             return (false, false);
         };
@@ -280,6 +292,38 @@ impl TrueLangView {
             cx.notify();
         }
         (quit, focus)
+    }
+
+    /// Returns a snapshot of the background update check status.
+    #[must_use]
+    pub fn current_update_status(&self) -> updater::UpdateStatus {
+        self.update_status
+            .lock()
+            .expect("update status mutex poisoned")
+            .clone()
+    }
+
+    /// Starts a non-blocking GitHub Releases check in the background.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        updater::spawn_update_check(Arc::clone(&self.update_status));
+        self.last_observed_update_status = self.current_update_status();
+        cx.notify();
+    }
+
+    /// Opens the GitHub Releases page (or specific release URL if available) in the browser.
+    pub fn open_release_page(&mut self, cx: &mut Context<Self>) {
+        let url = match self.current_update_status() {
+            updater::UpdateStatus::UpdateAvailable { url, .. } => Some(url),
+            _ => None,
+        };
+        updater::open_releases_page(url.as_deref());
+        let lang = self.config.ui_language;
+        self.status_notice = Some(String::from(tr(
+            lang,
+            "Opened GitHub Releases page",
+            "เปิดหน้า GitHub Releases แล้ว",
+        )));
+        cx.notify();
     }
 
     fn active_platform(&self) -> &Win32Platform {
@@ -325,6 +369,7 @@ impl TrueLangView {
                 &self.config.hotkey_switch_layout,
                 &self.config.hotkey_undo_last,
             );
+            platform.set_paste_fix_hotkey(&self.config.hotkey_paste_fix);
         }
     }
 
@@ -615,7 +660,7 @@ impl TrueLangView {
         let action = match self.rule_action_draft {
             RuleActionDraft::AutoSwitch => AppAction::AutoSwitch(true),
             RuleActionDraft::ForceEn => AppAction::ForceLayout(LayoutId::EnUs),
-            RuleActionDraft::ForceThai => AppAction::ForceLayout(self.config.active_thai_layout),
+            RuleActionDraft::ForceThai(layout) => AppAction::ForceLayout(layout),
             RuleActionDraft::Exclude => AppAction::Exclude,
         };
 
@@ -767,6 +812,11 @@ impl TrueLangView {
                     vk_code: 0x5A,
                     display: String::from("Ctrl+Alt+Z"),
                 };
+                self.config.hotkey_paste_fix = HotkeyBinding {
+                    modifiers: 0x0002 | 0x0004,
+                    vk_code: 0x56,
+                    display: String::from("Ctrl+Shift+V"),
+                };
                 self.status_notice = Some(String::from("Applied TrueLang Classic hotkeys"));
             }
             HotkeyPreset::Laptop => {
@@ -794,6 +844,11 @@ impl TrueLangView {
                     modifiers: 0x0002 | 0x0001,
                     vk_code: 0x5A,
                     display: String::from("Ctrl+Alt+Z"),
+                };
+                self.config.hotkey_paste_fix = HotkeyBinding {
+                    modifiers: 0x0002 | 0x0004,
+                    vk_code: 0x56,
+                    display: String::from("Ctrl+Shift+V"),
                 };
                 self.status_notice = Some(String::from("Applied Laptop (No Pause Key) hotkeys"));
             }
@@ -907,6 +962,9 @@ impl TrueLangView {
                     HotkeyTarget::UndoLast => {
                         self.config.hotkey_undo_last = binding;
                     }
+                    HotkeyTarget::PasteFix => {
+                        self.config.hotkey_paste_fix = binding;
+                    }
                 }
                 self.persist_config();
                 self.capturing_hotkey = None;
@@ -993,7 +1051,7 @@ impl TrueLangView {
             .flex_1()
             .min_w(px(0.0))
             .h_full()
-            .px(px(12.0))
+            .px(px(10.0))
             .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
@@ -1033,6 +1091,7 @@ impl TrueLangView {
     fn render_titlebar_controls(&self, t: ThemeTokens, cx: &mut Context<Self>) -> AnyElement {
         let thai_layout = match self.config.active_thai_layout {
             LayoutId::ThPattachote => LayoutId::ThPattachote,
+            LayoutId::ThManoonchai => LayoutId::ThManoonchai,
             _ => LayoutId::ThKedmanee,
         };
         let layouts = [LayoutId::EnUs, thai_layout];
@@ -1110,6 +1169,7 @@ impl TrueLangView {
             .child(
                 div()
                     .id("win-close-tooltip")
+                    .h_full()
                     .tooltip(move |_window, cx| cx.new(|_| SimpleTooltip(close_tip)).into())
                     .child(components::window_control_button(
                         "win-close",
@@ -1143,8 +1203,8 @@ impl TrueLangView {
     fn render_pill_tab_bar(&self, t: ThemeTokens, cx: &mut Context<Self>) -> AnyElement {
         div()
             .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
+            .px(px(4.0))
+            .py(px(2.0))
             .flex_shrink_0()
             .bg(rgb(t.bg_canvas))
             .border_b_1()
@@ -1152,7 +1212,7 @@ impl TrueLangView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .children(NavTab::ALL.into_iter().enumerate().map(|(idx, tab)| {
                 let active = tab == self.active_tab;
                 components::pill_tab_button(
@@ -1186,25 +1246,25 @@ impl TrueLangView {
             .w_full()
             .min_h(px(0.0))
             .overflow_y_scroll()
-            .p(px(12.0))
+            .p(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(12.0));
+            .gap(px(4.0));
 
         if let Some(notice) = &self.status_notice {
             scroll = scroll.child(
                 div()
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
                     .bg(rgb(t.pill_active_bg()))
                     .border_1()
                     .border_color(rgb(t.pill_active_border()))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .text_xs()

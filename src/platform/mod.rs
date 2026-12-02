@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::Result;
 
-use crate::models::{HotkeyBinding, LayoutId};
+use crate::models::{HotkeyBinding, HudPosition, LayoutId};
 use hook::{HookShared, HookThread, HotkeySet};
 use tray::{TraySenderSlot, TrayThread};
 pub use window::SingleInstanceGuard;
@@ -70,6 +70,9 @@ pub trait PlatformAdapter: Send + Sync {
         undo_last: &HotkeyBinding,
     ) -> Result<()>;
 
+    /// Registers or updates the global hotkey for Paste & Fix (`Ctrl+Shift+V`).
+    fn set_paste_fix_hotkey(&self, _binding: &HotkeyBinding) {}
+
     /// Returns the foreground window's executable name and title, if available.
     fn foreground_window(&self) -> Option<ForegroundWindow>;
 
@@ -84,6 +87,14 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Reads currently selected text (via clipboard round-trip) and replaces it.
     fn replace_selection(&self, transform: &dyn Fn(&str) -> String) -> Result<Option<String>>;
+
+    /// Reads `CF_UNICODETEXT` from the clipboard, transforms it, writes it back, and pastes (`Ctrl+V`).
+    fn paste_transformed(
+        &self,
+        _transform: &mut dyn FnMut(&str) -> Option<(String, LayoutId)>,
+    ) -> Result<Option<(String, String, LayoutId)>> {
+        Ok(None)
+    }
 
     /// Enables or disables launching `TrueLang` on Windows startup.
     fn set_launch_on_startup(&self, enabled: bool) -> Result<()>;
@@ -104,7 +115,12 @@ pub trait PlatformAdapter: Send + Sync {
     }
 
     /// Shows a non-activating floating HUD pill near the bottom-right corner.
-    fn show_hud(&self, _title: &str, _subtitle: &str) {}
+    fn show_hud(&self, title: &str, subtitle: &str) {
+        self.show_hud_at(title, subtitle, HudPosition::BottomRight);
+    }
+
+    /// Shows a non-activating floating HUD pill at the requested screen position.
+    fn show_hud_at(&self, _title: &str, _subtitle: &str, _position: HudPosition) {}
 
     /// Plays a short, non-blocking feedback sound if enabled.
     fn play_feedback_sound(&self) {}
@@ -149,6 +165,7 @@ impl Win32Platform {
                 toggle_pause: None,
                 switch_layout: None,
                 undo_last: None,
+                paste_fix: None,
             }),
             pending_space_backspace: AtomicBool::new(true),
             pending_shift_backspace: AtomicBool::new(true),
@@ -302,17 +319,21 @@ impl PlatformAdapter for Win32Platform {
         switch_layout: &HotkeyBinding,
         undo_last: &HotkeyBinding,
     ) -> Result<()> {
-        let next = HotkeySet {
-            last_word: Some(last_word.clone()),
-            selection: Some(selection.clone()),
-            toggle_pause: Some(toggle_pause.clone()),
-            switch_layout: Some(switch_layout.clone()),
-            undo_last: Some(undo_last.clone()),
+        let next = {
+            let mut pending = self
+                .pending_hotkeys
+                .lock()
+                .expect("pending_hotkeys mutex poisoned");
+            *pending = HotkeySet {
+                last_word: Some(last_word.clone()),
+                selection: Some(selection.clone()),
+                toggle_pause: Some(toggle_pause.clone()),
+                switch_layout: Some(switch_layout.clone()),
+                undo_last: Some(undo_last.clone()),
+                paste_fix: pending.paste_fix.clone(),
+            };
+            pending.clone()
         };
-        *self
-            .pending_hotkeys
-            .lock()
-            .expect("pending_hotkeys mutex poisoned") = next.clone();
 
         if let Some(shared) = self
             .hook_shared
@@ -323,6 +344,26 @@ impl PlatformAdapter for Win32Platform {
             *shared.hotkeys.lock().expect("hotkeys mutex poisoned") = next;
         }
         Ok(())
+    }
+
+    fn set_paste_fix_hotkey(&self, binding: &HotkeyBinding) {
+        let next = {
+            let mut pending = self
+                .pending_hotkeys
+                .lock()
+                .expect("pending_hotkeys mutex poisoned");
+            pending.paste_fix = Some(binding.clone());
+            pending.clone()
+        };
+
+        if let Some(shared) = self
+            .hook_shared
+            .lock()
+            .expect("hook_shared mutex poisoned")
+            .as_ref()
+        {
+            *shared.hotkeys.lock().expect("hotkeys mutex poisoned") = next;
+        }
     }
 
     fn foreground_window(&self) -> Option<ForegroundWindow> {
@@ -345,6 +386,13 @@ impl PlatformAdapter for Win32Platform {
         input::replace_selection(transform)
     }
 
+    fn paste_transformed(
+        &self,
+        transform: &mut dyn FnMut(&str) -> Option<(String, LayoutId)>,
+    ) -> Result<Option<(String, String, LayoutId)>> {
+        input::paste_transformed(transform)
+    }
+
     fn set_launch_on_startup(&self, enabled: bool) -> Result<()> {
         startup::set_launch_on_startup(enabled)
     }
@@ -361,13 +409,13 @@ impl PlatformAdapter for Win32Platform {
         window::set_app_window_icon()
     }
 
-    fn show_hud(&self, title: &str, subtitle: &str) {
+    fn show_hud_at(&self, title: &str, subtitle: &str, position: HudPosition) {
         let mut guard = self.hud_thread.lock().expect("hud_thread mutex poisoned");
         if guard.is_none() {
             *guard = hud::HudThread::start().ok();
         }
         if let Some(hud) = guard.as_ref() {
-            hud.show(title, subtitle);
+            hud.show_at(title, subtitle, position);
         }
     }
 

@@ -2,13 +2,14 @@
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px, rgb};
 
-use crate::models::{LayoutId, ThemeMode, UiLanguage};
+use crate::models::{HudPosition, LayoutId, ThemeMode, UiLanguage};
 use crate::ui::components::{
     action_button, hotkey_keycaps, keycap, section_header, sub_pill_button, telemetry_card,
     text_input_box, toggle_switch,
 };
 use crate::ui::i18n::t as tr;
 use crate::ui::theme::ThemeTokens;
+use crate::ui::updater::{CURRENT_VERSION, UpdateStatus};
 use crate::ui::{ActiveInput, HotkeyPreset, HotkeyTarget, TrueLangView};
 
 /// Renders the Settings page.
@@ -16,10 +17,11 @@ pub fn render(view: &TrueLangView, t: ThemeTokens, cx: &mut Context<TrueLangView
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(4.0))
         .child(render_general_section(view, t, cx))
         .child(render_hotkeys_section(view, t, cx))
         .child(render_smart_rules_section(view, t, cx))
+        .child(render_updates_section(view, t, cx))
         .child(render_backup_section(view, t, cx))
         .child(render_app_control_section(view, t, cx))
         .into_any_element()
@@ -32,20 +34,21 @@ fn setting_row(
     t: ThemeTokens,
 ) -> AnyElement {
     div()
-        .py(px(8.0))
+        .min_h(px(20.0))
+        .py(px(1.5))
         .border_t_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(2.0))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .child(div().text_xs().text_color(rgb(t.text_primary)).child(label))
                 .child(
                     div()
@@ -97,22 +100,107 @@ fn render_ui_language_pills(
         .into_any_element()
 }
 
+fn render_thai_layout_pills(
+    active: LayoutId,
+    lang: UiLanguage,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    let options = [
+        (
+            "set-thai-kedmanee",
+            tr(lang, "Kedmanee", "เกษมณี"),
+            LayoutId::ThKedmanee,
+        ),
+        (
+            "set-thai-pattachote",
+            tr(lang, "Pattachote", "ปัตตะโชติ"),
+            LayoutId::ThPattachote,
+        ),
+        (
+            "set-thai-manoonchai",
+            tr(lang, "Manoonchai", "มนูญชัย"),
+            LayoutId::ThManoonchai,
+        ),
+    ];
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .flex_shrink_0()
+        .children(options.into_iter().map(|(id, label, layout)| {
+            sub_pill_button(
+                id,
+                label,
+                active == layout,
+                t,
+                cx.listener(move |this, _ev, _win, cx| {
+                    if this.config.active_thai_layout != layout {
+                        this.config.active_thai_layout = layout;
+                        this.recompute_scratchpad();
+                        this.persist_config();
+                        cx.notify();
+                    }
+                }),
+            )
+        }))
+        .into_any_element()
+}
+
+fn render_hud_position_pills(
+    position: HudPosition,
+    lang: UiLanguage,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0()
+        .child(sub_pill_button(
+            "set-hud-bottom-right",
+            tr(lang, "Bottom-Right", "มุมขวาล่าง"),
+            position == HudPosition::BottomRight,
+            t,
+            cx.listener(|this, _ev, _win, cx| {
+                if this.config.hud_position != HudPosition::BottomRight {
+                    this.config.hud_position = HudPosition::BottomRight;
+                    this.persist_config();
+                    cx.notify();
+                }
+            }),
+        ))
+        .child(sub_pill_button(
+            "set-hud-near-caret",
+            tr(lang, "Near Caret", "ใกล้เคอร์เซอร์"),
+            position == HudPosition::NearCaret,
+            t,
+            cx.listener(|this, _ev, _win, cx| {
+                if this.config.hud_position != HudPosition::NearCaret {
+                    this.config.hud_position = HudPosition::NearCaret;
+                    this.persist_config();
+                    cx.notify();
+                }
+            }),
+        ))
+        .into_any_element()
+}
+
 fn render_general_section(
     view: &TrueLangView,
     t: ThemeTokens,
     cx: &mut Context<TrueLangView>,
 ) -> AnyElement {
     let lang = view.config.ui_language;
-    let thai_label = match view.config.active_thai_layout {
-        LayoutId::ThPattachote => "TH-P",
-        _ => "TH-K",
-    };
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(section_header(tr(lang, "General", "ทั่วไป"), None, t))
         .child(setting_row(
             tr(lang, "UI Language", "ภาษาหน้าจอ"),
@@ -148,21 +236,7 @@ fn render_general_section(
                 "Target Thai layout for EN <-> TH conversion",
                 "แป้นพิมพ์ไทยเป้าหมายสำหรับสลับ EN <-> TH",
             ),
-            action_button(
-                "set-thai-layout",
-                thai_label,
-                false,
-                t,
-                cx.listener(|this, _ev, _win, cx| {
-                    this.config.active_thai_layout = match this.config.active_thai_layout {
-                        LayoutId::ThPattachote => LayoutId::ThKedmanee,
-                        _ => LayoutId::ThPattachote,
-                    };
-                    this.recompute_scratchpad();
-                    this.persist_config();
-                    cx.notify();
-                }),
-            ),
+            render_thai_layout_pills(view.config.active_thai_layout, lang, t, cx),
             t,
         ))
         .child(render_appearance_rows(view, t, cx))
@@ -225,6 +299,16 @@ fn render_appearance_rows(
             ),
             t,
         ))
+        .child(setting_row(
+            tr(lang, "HUD position", "ตำแหน่งป้ายสถานะลอย"),
+            tr(
+                lang,
+                "Choose bottom-right corner or near text caret",
+                "เลือกแสดงมุมขวาล่างหรือใกล้ตำแหน่งเคอร์เซอร์",
+            ),
+            render_hud_position_pills(view.config.hud_position, lang, t, cx),
+            t,
+        ))
         .into_any_element()
 }
 
@@ -279,7 +363,7 @@ fn render_feedback_and_startup_rows(
 fn hotkey_rows(
     view: &TrueLangView,
     lang: UiLanguage,
-) -> [(&'static str, &'static str, &str, HotkeyTarget); 5] {
+) -> [(&'static str, &'static str, &str, HotkeyTarget); 6] {
     [
         (
             tr(lang, "Convert last word", "แปลงคำล่าสุด"),
@@ -292,6 +376,16 @@ fn hotkey_rows(
             tr(lang, "Convert highlighted text", "แก้ไขข้อความที่ลากคลุมไว้"),
             &view.config.hotkey_selection.display,
             HotkeyTarget::Selection,
+        ),
+        (
+            tr(lang, "Paste & Fix", "วางและแก้ไข"),
+            tr(
+                lang,
+                "Convert clipboard text and paste immediately",
+                "แปลงภาษาข้อความในคลิปบอร์ดแล้ววางทันที",
+            ),
+            &view.config.hotkey_paste_fix.display,
+            HotkeyTarget::PasteFix,
         ),
         (
             tr(lang, "Toggle pause", "หยุด/เริ่มการทำงาน"),
@@ -358,13 +452,14 @@ fn render_hotkeys_section(
         ));
 
     let mut panel = telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(
             div()
-                .pb(px(4.0))
+                .pb(px(2.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -417,10 +512,11 @@ fn render_smart_rules_section(
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(section_header(tr(lang, "Smart rules", "กฎอัจฉริยะ"), None, t))
         .child(setting_row(
             tr(lang, "Auto-switch on word boundary", "สลับภาษาอัตโนมัติเมื่อจบคำ"),
@@ -613,6 +709,111 @@ fn render_extra_smart_rules(
             ),
             t,
         ))
+        .child(setting_row(
+            tr(lang, "IDE smart mode", "โหมดอัจฉริยะสำหรับ IDE"),
+            tr(
+                lang,
+                "Skip auto-switching camelCase, snake_case, flags, and hex tokens",
+                "ข้ามการสลับภาษาอัตโนมัติสำหรับคำสั่งโค้ด เช่น camelCase, snake_case",
+            ),
+            toggle_switch(
+                "set-ide-smart-toggle",
+                view.config.smart_rules.ide_smart_mode,
+                t,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.config.smart_rules.ide_smart_mode =
+                        !this.config.smart_rules.ide_smart_mode;
+                    this.persist_config();
+                    cx.notify();
+                }),
+            ),
+            t,
+        ))
+        .into_any_element()
+}
+
+fn render_updates_section(
+    view: &TrueLangView,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    let lang = view.config.ui_language;
+    let status = view.current_update_status();
+    let is_checking = status == UpdateStatus::Checking;
+    let status_text = match &status {
+        UpdateStatus::Idle | UpdateStatus::UpToDate => format!(
+            "{} (v{CURRENT_VERSION})",
+            tr(lang, "Up to date", "เป็นเวอร์ชันล่าสุดแล้ว")
+        ),
+        UpdateStatus::Checking => String::from(tr(
+            lang,
+            "Checking GitHub Releases...",
+            "กำลังตรวจสอบอัปเดต...",
+        )),
+        UpdateStatus::UpdateAvailable { latest_tag, .. } => format!(
+            "{}: {latest_tag}",
+            tr(lang, "Update available", "มีเวอร์ชันใหม่")
+        ),
+        UpdateStatus::Error(err) => {
+            format!("{}: {err}", tr(lang, "Check failed", "ตรวจสอบไม่สำเร็จ"))
+        }
+    };
+    let status_color = match status {
+        UpdateStatus::UpdateAvailable { .. } => t.accent,
+        UpdateStatus::Error(_) => t.status_err(),
+        _ => t.text_muted,
+    };
+
+    telemetry_card(t)
+        .px(px(8.0))
+        .py(px(5.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(4.0))
+                .child(section_header(tr(lang, "Updates", "อัปเดต"), None, t))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(status_color))
+                        .truncate()
+                        .child(status_text),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
+                .child(action_button(
+                    "set-check-updates",
+                    if is_checking {
+                        tr(lang, "Checking...", "กำลังตรวจ...")
+                    } else {
+                        tr(lang, "Check for updates", "ตรวจสอบอัปเดต")
+                    },
+                    false,
+                    t,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.check_for_updates(cx);
+                    }),
+                ))
+                .child(action_button(
+                    "set-open-release",
+                    tr(lang, "Open Release", "เปิดหน้าดาวน์โหลด"),
+                    matches!(status, UpdateStatus::UpdateAvailable { .. }),
+                    t,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.open_release_page(cx);
+                    }),
+                )),
+        )
         .into_any_element()
 }
 
@@ -659,10 +860,11 @@ fn render_backup_section(
     };
 
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(2.0))
         .child(section_header(
             tr(lang, "Backup & defaults", "สำรองข้อมูลและค่าเริ่มต้น"),
             None,
@@ -691,7 +893,7 @@ fn render_backup_row(
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(text_input_box(
             "set-backup-input",
             &view.backup_path_input,
@@ -738,11 +940,12 @@ fn render_app_control_section(
 ) -> AnyElement {
     let lang = view.config.ui_language;
     telemetry_card(t)
-        .p(px(12.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(section_header(
             tr(lang, "TrueLang background service", "บริการพื้นหลัง TrueLang"),
             Some(

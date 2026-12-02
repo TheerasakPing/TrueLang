@@ -184,9 +184,9 @@ pub fn pill_tab_button(
 
     div()
         .id(element_id)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(8.0))
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(border))
@@ -230,8 +230,8 @@ pub fn sub_pill_button(
     div()
         .id(element_id)
         .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(border))
@@ -282,11 +282,11 @@ pub fn section_header(
     col
 }
 
-/// Renders a dark matte telemetry card (`1px` border `#262B35`, `10px` radius).
+/// Renders a dark matte telemetry card (`1px` border `#262B35`, `6px` radius).
 #[must_use]
 pub fn telemetry_card(t: ThemeTokens) -> Div {
     div()
-        .rounded(px(10.0))
+        .rounded(px(6.0))
         .bg(rgb(t.bg_surface))
         .border_1()
         .border_color(rgb(t.border_hairline))
@@ -307,11 +307,11 @@ pub fn kpi_stat_strip(items: Vec<KpiItem>, t: ThemeTokens) -> Div {
         let val_color = item.value_color.unwrap_or(t.text_primary);
         let mut cell = div()
             .flex_1()
-            .px(px(10.0))
-            .py(px(10.0))
+            .px(px(6.0))
+            .py(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(1.0))
             .child(
                 div()
                     .text_xs()
@@ -367,9 +367,9 @@ pub fn segmented_bar(segments: &[SegmentItem], height: f32, t: ThemeTokens) -> D
 /// Renders a 2-column key/value legend with colored square indicators.
 #[must_use]
 pub fn segmented_legend_2col(segments: &[SegmentItem], t: ThemeTokens) -> Div {
-    let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
+    let mut grid = div().w_full().flex().flex_col().gap(px(2.0));
     for pair in segments.chunks(2) {
-        let mut row = div().w_full().flex().items_center().gap(px(12.0));
+        let mut row = div().w_full().flex().items_center().gap(px(4.0));
         for seg in pair {
             row = row.child(
                 div()
@@ -377,12 +377,12 @@ pub fn segmented_legend_2col(segments: &[SegmentItem], t: ThemeTokens) -> Div {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(3.0))
                             .child(
                                 div()
                                     .w(px(8.0))
@@ -419,15 +419,15 @@ pub fn segmented_legend_2col(segments: &[SegmentItem], t: ThemeTokens) -> Div {
 pub fn table_header(columns: &[(&'static str, Option<f32>)], t: ThemeTokens) -> Div {
     let mut row = div()
         .w_full()
-        .h(px(28.0))
-        .px(px(10.0))
+        .h(px(20.0))
+        .px(px(8.0))
         .bg(rgb(t.bg_elevated))
         .border_t_1()
         .border_b_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
-        .gap(px(6.0));
+        .gap(px(2.0));
 
     for &(label, width) in columns {
         let mut cell = div().text_xs().text_color(rgb(t.text_muted)).child(label);
@@ -447,14 +447,14 @@ pub fn table_row(id: impl Into<ElementId>, t: ThemeTokens) -> gpui::Stateful<Div
     div()
         .id(id)
         .w_full()
-        .min_h(px(34.0))
-        .px(px(10.0))
-        .py(px(4.0))
+        .min_h(px(20.0))
+        .px(px(8.0))
+        .py(px(1.5))
         .border_b_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(2.0))
         .hover(move |s| s.bg(rgb(t.bg_row_hover())))
 }
 
@@ -463,14 +463,14 @@ pub fn table_row(id: impl Into<ElementId>, t: ThemeTokens) -> gpui::Stateful<Div
 pub fn toolbar_bar(left: AnyElement, right: AnyElement, t: ThemeTokens) -> Div {
     div()
         .w_full()
-        .px(px(10.0))
-        .py(px(8.0))
+        .px(px(8.0))
+        .py(px(4.0))
         .border_b_1()
         .border_color(rgb(t.border_hairline))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(4.0))
         .child(left)
         .child(right)
 }
@@ -492,9 +492,9 @@ pub fn action_button(
 
     div()
         .id(element_id)
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
+        .h(px(20.0))
+        .px(px(6.0))
+        .rounded(px(4.0))
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(border))
@@ -594,9 +594,9 @@ pub fn text_input_box(
     let mut box_div = div()
         .id(element_id)
         .w_full()
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
         .bg(rgb(t.bg_canvas))
         .border_1()
         .border_color(rgb(border))
@@ -606,9 +606,9 @@ pub fn text_input_box(
         .on_click(on_click);
 
     if multiline {
-        box_div = box_div.min_h(px(84.0));
+        box_div = box_div.min_h(px(48.0));
     } else {
-        box_div = box_div.h(px(26.0)).flex().items_center();
+        box_div = box_div.h(px(22.0)).flex().items_center();
     }
 
     box_div.child(display).into_any_element()
@@ -625,17 +625,18 @@ pub fn window_control_button(
     let element_id: ElementId = id.into();
     div()
         .id(element_id)
-        .w(px(28.0))
+        .w(px(46.0))
         .h(px(36.0))
+        .rounded_none()
         .flex()
         .items_center()
         .justify_center()
-        .text_xs()
+        .text_size(px(14.0))
         .text_color(rgb(t.text_secondary))
         .cursor_pointer()
         .hover(move |s| {
             if is_close {
-                s.bg(rgb(t.status_err_bg())).text_color(rgb(t.status_err()))
+                s.bg(rgb(0x00E8_1123)).text_color(rgb(0x00FF_FFFF))
             } else {
                 s.bg(rgb(t.bg_hover())).text_color(rgb(t.text_primary))
             }
