@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Defaults to ref name if omitted."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $rawTag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($rawTag)) {
+            $rawTag = "${{ github.ref_name }}"
+          }
+          $version = $rawTag.TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($version) -or $version -eq "master" -or $version -eq "main") {
+            $cargoToml = Get-Content Cargo.toml -Raw
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $version = $Matches[1]
+              $rawTag = "v$version"
+            }
+          }
+          "RELEASE_TAG=$rawTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release archive and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $stage = "dist/TrueLang-${{ env.VERSION }}-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item target/release/truelang.exe -Destination "$stage/truelang.exe"
+          Copy-Item README.md -Destination "$stage/README.md"
+          Copy-Item LICENSE -Destination "$stage/LICENSE"
+
+          $zipPath = "dist/TrueLang-${{ env.VERSION }}-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          Copy-Item target/release/truelang.exe -Destination "dist/truelang.exe" -Force
+
+          $files = @(
+            Get-Item $zipPath
+            Get-Item "dist/truelang.exe"
+          )
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: TrueLang ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            dist/TrueLang-${{ env.VERSION }}-windows-x64.zip
+            dist/truelang.exe
+            dist/SHA256SUMS.txt
