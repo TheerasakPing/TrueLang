@@ -1,6 +1,6 @@
 //! Low-level Win32 keyboard hook (`WH_KEYBOARD_LL`), hotkey matching, and Shift-tap detection.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::models::HotkeyBinding;
+use crate::models::{HotkeyBinding, LayoutSwitchTrigger};
 use crate::platform::HookEvent;
 
 pub const MOD_ALT: u32 = 0x0001;
@@ -36,6 +36,131 @@ pub struct HotkeySet {
     pub switch_layout: Option<HotkeyBinding>,
     pub undo_last: Option<HotkeyBinding>,
     pub paste_fix: Option<HotkeyBinding>,
+    pub case_cycle: Option<HotkeyBinding>,
+    pub command_palette: Option<HotkeyBinding>,
+}
+
+/// Encodes [`LayoutSwitchTrigger`] into a `u8` for lock-free [`AtomicU8`] storage.
+#[must_use]
+pub const fn trigger_to_u8(trigger: LayoutSwitchTrigger) -> u8 {
+    match trigger {
+        LayoutSwitchTrigger::None => 0,
+        LayoutSwitchTrigger::CapsLockTap => 1,
+        LayoutSwitchTrigger::RightShiftTap => 2,
+        LayoutSwitchTrigger::DoubleCtrlTap => 3,
+    }
+}
+
+/// Decodes a `u8` into [`LayoutSwitchTrigger`].
+#[must_use]
+pub const fn trigger_from_u8(val: u8) -> LayoutSwitchTrigger {
+    match val {
+        1 => LayoutSwitchTrigger::CapsLockTap,
+        2 => LayoutSwitchTrigger::RightShiftTap,
+        3 => LayoutSwitchTrigger::DoubleCtrlTap,
+        _ => LayoutSwitchTrigger::None,
+    }
+}
+
+/// Returns `true` when `CapsLockTap` should swallow `VK_CAPITAL` and emit `HookEvent::LayoutTrigger`.
+#[must_use]
+pub const fn should_swallow_capslock_trigger(
+    trigger: LayoutSwitchTrigger,
+    vk_code: u32,
+    mods: u32,
+) -> bool {
+    matches!(trigger, LayoutSwitchTrigger::CapsLockTap)
+        && vk_code == VK_CAPITAL.0 as u32
+        && mods == 0
+}
+
+/// Per-key tap state used by [`LayoutTriggerDetector`].
+#[derive(Debug, Default, Clone, Copy)]
+struct KeyTapState {
+    down: bool,
+    pressed_alone: bool,
+}
+
+impl KeyTapState {
+    const fn reset(&mut self) {
+        self.down = false;
+        self.pressed_alone = false;
+    }
+
+    const fn on_down(&mut self, alone: bool) {
+        if !self.down {
+            self.down = true;
+            self.pressed_alone = alone;
+        }
+    }
+
+    const fn take_clean_up(&mut self) -> bool {
+        let clean = self.down && self.pressed_alone;
+        self.reset();
+        clean
+    }
+}
+
+/// Tracks clean Right-Shift taps and Double-Ctrl taps for [`LayoutSwitchTrigger`].
+#[derive(Debug, Default)]
+pub struct LayoutTriggerDetector {
+    rshift: KeyTapState,
+    ctrl: KeyTapState,
+    last_ctrl_tap: Option<Instant>,
+}
+
+impl LayoutTriggerDetector {
+    /// Clears all pending tap state.
+    pub const fn reset(&mut self) {
+        self.rshift.reset();
+        self.ctrl.reset();
+        self.last_ctrl_tap = None;
+    }
+
+    /// Records a key-down event for `RightShiftTap` / `DoubleCtrlTap` detection.
+    pub fn on_key_down(&mut self, vk_code: u32, mods: u32) {
+        if vk_code == u32::from(VK_RSHIFT.0) {
+            self.rshift
+                .on_down((mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) == 0);
+            self.ctrl.pressed_alone = false;
+            self.last_ctrl_tap = None;
+        } else if is_ctrl_vk(vk_code) {
+            self.ctrl
+                .on_down((mods & (MOD_SHIFT | MOD_ALT | MOD_WIN)) == 0);
+            self.rshift.pressed_alone = false;
+        } else {
+            self.rshift.pressed_alone = false;
+            self.ctrl.pressed_alone = false;
+            self.last_ctrl_tap = None;
+        }
+    }
+
+    /// Records a key-up event; returns `true` when the active trigger fires.
+    pub fn on_key_up(
+        &mut self,
+        trigger: LayoutSwitchTrigger,
+        vk_code: u32,
+        now: Instant,
+        double_window: Duration,
+    ) -> bool {
+        if vk_code == u32::from(VK_RSHIFT.0) {
+            let clean = self.rshift.take_clean_up();
+            return trigger == LayoutSwitchTrigger::RightShiftTap && clean;
+        }
+        if is_ctrl_vk(vk_code) {
+            let clean = self.ctrl.take_clean_up();
+            if !clean || trigger != LayoutSwitchTrigger::DoubleCtrlTap {
+                self.last_ctrl_tap = None;
+                return false;
+            }
+            let is_double = self
+                .last_ctrl_tap
+                .is_some_and(|prev| now.saturating_duration_since(prev) <= double_window);
+            self.last_ctrl_tap = if is_double { None } else { Some(now) };
+            return is_double;
+        }
+        false
+    }
 }
 
 /// Tracks clean Shift taps (pressed and released without another key in between).
@@ -150,10 +275,18 @@ pub const fn is_shift_vk(vk_code: u32) -> bool {
     vk_code == VK_SHIFT.0 as u32 || vk_code == VK_LSHIFT.0 as u32 || vk_code == VK_RSHIFT.0 as u32
 }
 
-/// Returns `true` when `(vk_code, modifiers)` matches `binding`.
+/// Returns `true` if `vk_code` is any Control virtual key.
+#[must_use]
+pub const fn is_ctrl_vk(vk_code: u32) -> bool {
+    vk_code == VK_CONTROL.0 as u32
+        || vk_code == VK_LCONTROL.0 as u32
+        || vk_code == VK_RCONTROL.0 as u32
+}
+
+/// Returns `true` when `(vk_code, modifiers)` matches an enabled `binding`.
 #[must_use]
 pub const fn matches_hotkey(binding: &HotkeyBinding, vk_code: u32, modifiers: u32) -> bool {
-    binding.vk_code == vk_code && binding.modifiers == modifiers
+    binding.is_enabled() && binding.vk_code == vk_code && binding.modifiers == modifiers
 }
 
 /// Returns `true` when `(vk_code, modifiers)` matches any registered binding in `hotkeys`.
@@ -166,6 +299,8 @@ pub fn matches_any_hotkey(hotkeys: &HotkeySet, vk_code: u32, modifiers: u32) -> 
         hotkeys.switch_layout.as_ref(),
         hotkeys.undo_last.as_ref(),
         hotkeys.paste_fix.as_ref(),
+        hotkeys.case_cycle.as_ref(),
+        hotkeys.command_palette.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -184,8 +319,10 @@ pub struct HookShared {
     pub sender: Mutex<Option<mpsc::Sender<HookEvent>>>,
     pub space_backspace_enabled: AtomicBool,
     pub shift_backspace_enabled: AtomicBool,
+    pub layout_switch_trigger: AtomicU8,
     shift_tap: Mutex<ShiftTapDetector>,
     space_backspace: Mutex<SpaceBackspaceDetector>,
+    layout_trigger: Mutex<LayoutTriggerDetector>,
 }
 
 impl HookShared {
@@ -196,8 +333,10 @@ impl HookShared {
             sender: Mutex::new(sender),
             space_backspace_enabled: AtomicBool::new(true),
             shift_backspace_enabled: AtomicBool::new(true),
+            layout_switch_trigger: AtomicU8::new(trigger_to_u8(LayoutSwitchTrigger::None)),
             shift_tap: Mutex::new(ShiftTapDetector::default()),
             space_backspace: Mutex::new(SpaceBackspaceDetector::default()),
+            layout_trigger: Mutex::new(LayoutTriggerDetector::default()),
         }
     }
 
@@ -376,6 +515,111 @@ fn translate_vk_to_char(vk_code: u32, scan_code: u32, shift_down: bool) -> Optio
     }
 }
 
+fn handle_key_down(
+    shared: &HookShared,
+    kbd: &KBDLLHOOKSTRUCT,
+    trigger: LayoutSwitchTrigger,
+) -> bool {
+    let mods = current_modifiers();
+    if should_swallow_capslock_trigger(trigger, kbd.vkCode, mods) {
+        if let Ok(mut sb) = shared.space_backspace.try_lock() {
+            sb.reset();
+        }
+        if let Ok(mut lt) = shared.layout_trigger.try_lock() {
+            lt.reset();
+        }
+        shared.emit(HookEvent::LayoutTrigger);
+        return true;
+    }
+
+    if let Ok(mut lt) = shared.layout_trigger.try_lock() {
+        lt.on_key_down(kbd.vkCode, mods);
+    }
+
+    let is_shift = shared
+        .shift_tap
+        .try_lock()
+        .is_ok_and(|mut st| st.on_key_down(kbd.vkCode));
+    if is_shift {
+        return false;
+    }
+
+    let matched_hotkey = shared
+        .hotkeys
+        .try_lock()
+        .is_ok_and(|hk| matches_any_hotkey(&hk, kbd.vkCode, mods));
+    if matched_hotkey {
+        if let Ok(mut sb) = shared.space_backspace.try_lock() {
+            sb.reset();
+        }
+        if let Ok(mut lt) = shared.layout_trigger.try_lock() {
+            lt.reset();
+        }
+        shared.emit(HookEvent::HotkeyPressed {
+            vk_code: kbd.vkCode,
+            modifiers: mods,
+        });
+        return true;
+    }
+
+    let space_bs_enabled = shared.space_backspace_enabled.load(Ordering::Relaxed);
+    let trigger_space_bs = shared
+        .space_backspace
+        .try_lock()
+        .is_ok_and(|mut sb| sb.on_key_down(kbd.vkCode, mods, space_bs_enabled));
+    if trigger_space_bs {
+        shared.emit(HookEvent::SpaceBackspace);
+        return true;
+    }
+
+    let shift_bs_enabled = shared.shift_backspace_enabled.load(Ordering::Relaxed);
+    if should_trigger_shift_backspace(kbd.vkCode, mods, shift_bs_enabled) {
+        if let Ok(mut sb) = shared.space_backspace.try_lock() {
+            sb.reset();
+        }
+        shared.emit(HookEvent::ShiftBackspace);
+        return true;
+    }
+
+    let shift_down = (mods & MOD_SHIFT) != 0;
+    let has_command_mod = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
+    let ch = if has_command_mod {
+        None
+    } else {
+        translate_vk_to_char(kbd.vkCode, kbd.scanCode, shift_down)
+    };
+    shared.emit(HookEvent::KeyDown {
+        vk_code: kbd.vkCode,
+        ch,
+        shift_down,
+    });
+    false
+}
+
+fn handle_key_up(shared: &HookShared, vk_code: u32, trigger: LayoutSwitchTrigger) {
+    if let Ok(mut sb) = shared.space_backspace.try_lock() {
+        sb.on_key_up(vk_code);
+    }
+    let now = Instant::now();
+    let layout_triggered = shared
+        .layout_trigger
+        .try_lock()
+        .is_ok_and(|mut lt| lt.on_key_up(trigger, vk_code, now, Duration::from_millis(350)));
+    if layout_triggered {
+        shared.emit(HookEvent::LayoutTrigger);
+    }
+    let tapped = shared
+        .shift_tap
+        .try_lock()
+        .ok()
+        .and_then(|mut st| st.on_key_up(vk_code, now, Duration::from_millis(350)));
+    if tapped.is_some()
+        && !(trigger == LayoutSwitchTrigger::RightShiftTap && vk_code == u32::from(VK_RSHIFT.0))
+    {
+        shared.emit(HookEvent::ShiftTap);
+    }
+}
+
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code < 0 {
         // SAFETY: Forwarding negative hook codes to `CallNextHookEx` is required by Win32.
@@ -398,72 +642,13 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
 
     if let Some(shared) = shared {
         let msg = u32::try_from(wparam.0).unwrap_or(0);
+        let trigger = trigger_from_u8(shared.layout_switch_trigger.load(Ordering::Relaxed));
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            let is_shift = shared
-                .shift_tap
-                .try_lock()
-                .is_ok_and(|mut st| st.on_key_down(kbd.vkCode));
-
-            if !is_shift {
-                let mods = current_modifiers();
-                let matched_hotkey = shared
-                    .hotkeys
-                    .try_lock()
-                    .is_ok_and(|hk| matches_any_hotkey(&hk, kbd.vkCode, mods));
-
-                if matched_hotkey {
-                    if let Ok(mut sb) = shared.space_backspace.try_lock() {
-                        sb.reset();
-                    }
-                    shared.emit(HookEvent::HotkeyPressed {
-                        vk_code: kbd.vkCode,
-                        modifiers: mods,
-                    });
-                    return LRESULT(1);
-                }
-
-                let space_bs_enabled = shared.space_backspace_enabled.load(Ordering::Relaxed);
-                let trigger_space_bs = shared
-                    .space_backspace
-                    .try_lock()
-                    .is_ok_and(|mut sb| sb.on_key_down(kbd.vkCode, mods, space_bs_enabled));
-                if trigger_space_bs {
-                    shared.emit(HookEvent::SpaceBackspace);
-                    return LRESULT(1);
-                }
-
-                let shift_bs_enabled = shared.shift_backspace_enabled.load(Ordering::Relaxed);
-                if should_trigger_shift_backspace(kbd.vkCode, mods, shift_bs_enabled) {
-                    if let Ok(mut sb) = shared.space_backspace.try_lock() {
-                        sb.reset();
-                    }
-                    shared.emit(HookEvent::ShiftBackspace);
-                    return LRESULT(1);
-                }
-
-                let shift_down = (mods & MOD_SHIFT) != 0;
-                let has_command_mod = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
-                let ch = if has_command_mod {
-                    None
-                } else {
-                    translate_vk_to_char(kbd.vkCode, kbd.scanCode, shift_down)
-                };
-                shared.emit(HookEvent::KeyDown {
-                    vk_code: kbd.vkCode,
-                    ch,
-                    shift_down,
-                });
+            if handle_key_down(&shared, kbd, trigger) {
+                return LRESULT(1);
             }
         } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-            if let Ok(mut sb) = shared.space_backspace.try_lock() {
-                sb.on_key_up(kbd.vkCode);
-            }
-            let tapped = shared.shift_tap.try_lock().ok().and_then(|mut st| {
-                st.on_key_up(kbd.vkCode, Instant::now(), Duration::from_millis(350))
-            });
-            if tapped.is_some() {
-                shared.emit(HookEvent::ShiftTap);
-            }
+            handle_key_up(&shared, kbd.vkCode, trigger);
         }
     }
 
@@ -654,5 +839,137 @@ mod tests {
         // Once unlocked, emit delivers normally.
         shared.emit(HookEvent::ShiftTap);
         assert_eq!(rx.try_recv(), Ok(HookEvent::ShiftTap));
+    }
+
+    #[test]
+    fn capslock_tap_swallows_only_unmodified_capslock_when_enabled() {
+        let vk_caps = u32::from(VK_CAPITAL.0);
+        assert!(should_swallow_capslock_trigger(
+            LayoutSwitchTrigger::CapsLockTap,
+            vk_caps,
+            0
+        ));
+        // Shift+CapsLock lets Windows toggle CapsLock normally.
+        assert!(!should_swallow_capslock_trigger(
+            LayoutSwitchTrigger::CapsLockTap,
+            vk_caps,
+            MOD_SHIFT
+        ));
+        assert!(!should_swallow_capslock_trigger(
+            LayoutSwitchTrigger::CapsLockTap,
+            0x41,
+            0
+        ));
+        assert!(!should_swallow_capslock_trigger(
+            LayoutSwitchTrigger::None,
+            vk_caps,
+            0
+        ));
+    }
+
+    #[test]
+    fn right_shift_tap_triggers_on_clean_tap_and_ignores_chords_and_left_shift() {
+        let mut detector = LayoutTriggerDetector::default();
+        let t0 = Instant::now();
+        let win = Duration::from_millis(350);
+        let right_shift_vk = u32::from(VK_RSHIFT.0);
+        let left_shift_vk = u32::from(VK_LSHIFT.0);
+
+        // Clean RightShift tap -> triggers.
+        detector.on_key_down(right_shift_vk, 0);
+        assert!(detector.on_key_up(LayoutSwitchTrigger::RightShiftTap, right_shift_vk, t0, win));
+
+        // LeftShift tap -> does NOT trigger.
+        detector.on_key_down(left_shift_vk, 0);
+        assert!(!detector.on_key_up(LayoutSwitchTrigger::RightShiftTap, left_shift_vk, t0, win));
+
+        // RightShift + 'A' chord -> does NOT trigger.
+        detector.on_key_down(right_shift_vk, 0);
+        detector.on_key_down(0x41, MOD_SHIFT);
+        assert!(!detector.on_key_up(LayoutSwitchTrigger::RightShiftTap, right_shift_vk, t0, win));
+
+        // Disabled trigger -> does NOT trigger.
+        detector.on_key_down(right_shift_vk, 0);
+        assert!(!detector.on_key_up(LayoutSwitchTrigger::None, right_shift_vk, t0, win));
+    }
+
+    #[test]
+    fn double_ctrl_tap_triggers_within_350ms_and_resets_on_other_keys() {
+        let mut detector = LayoutTriggerDetector::default();
+        let t0 = Instant::now();
+        let win = Duration::from_millis(350);
+        let left_ctrl_vk = u32::from(VK_LCONTROL.0);
+        let right_ctrl_vk = u32::from(VK_RCONTROL.0);
+
+        // First Ctrl tap -> false, second within 350ms -> true.
+        detector.on_key_down(left_ctrl_vk, 0);
+        assert!(!detector.on_key_up(LayoutSwitchTrigger::DoubleCtrlTap, left_ctrl_vk, t0, win));
+        detector.on_key_down(right_ctrl_vk, 0);
+        assert!(detector.on_key_up(
+            LayoutSwitchTrigger::DoubleCtrlTap,
+            right_ctrl_vk,
+            t0 + Duration::from_millis(180),
+            win
+        ));
+
+        // Another key pressed between two Ctrl taps invalidates the sequence.
+        detector.on_key_down(left_ctrl_vk, 0);
+        assert!(!detector.on_key_up(
+            LayoutSwitchTrigger::DoubleCtrlTap,
+            left_ctrl_vk,
+            t0 + Duration::from_millis(300),
+            win
+        ));
+        detector.on_key_down(0x41, 0);
+        detector.on_key_down(left_ctrl_vk, 0);
+        assert!(!detector.on_key_up(
+            LayoutSwitchTrigger::DoubleCtrlTap,
+            left_ctrl_vk,
+            t0 + Duration::from_millis(400),
+            win
+        ));
+
+        // Outside 350ms window -> false.
+        detector.on_key_down(left_ctrl_vk, 0);
+        assert!(!detector.on_key_up(
+            LayoutSwitchTrigger::DoubleCtrlTap,
+            left_ctrl_vk,
+            t0 + Duration::from_millis(900),
+            win
+        ));
+    }
+
+    #[test]
+    fn disabled_hotkey_with_vk_zero_never_matches() {
+        let disabled = HotkeyBinding::disabled();
+        assert_eq!(disabled.vk_code, 0);
+        assert!(!matches_hotkey(&disabled, 0, 0));
+
+        let hotkeys = HotkeySet {
+            case_cycle: Some(HotkeyBinding::disabled()),
+            command_palette: Some(HotkeyBinding::disabled()),
+            ..HotkeySet::default()
+        };
+        assert!(!matches_any_hotkey(&hotkeys, 0, 0));
+    }
+
+    #[test]
+    fn extra_hotkeys_case_cycle_and_command_palette_match_when_enabled() {
+        let hotkeys = HotkeySet {
+            case_cycle: Some(HotkeyBinding {
+                modifiers: MOD_CONTROL | MOD_SHIFT,
+                vk_code: 0x4B,
+                display: String::from("Ctrl+Shift+K"),
+            }),
+            command_palette: Some(HotkeyBinding {
+                modifiers: MOD_CONTROL | MOD_ALT,
+                vk_code: 0x20,
+                display: String::from("Ctrl+Alt+Space"),
+            }),
+            ..HotkeySet::default()
+        };
+        assert!(matches_any_hotkey(&hotkeys, 0x4B, MOD_CONTROL | MOD_SHIFT));
+        assert!(matches_any_hotkey(&hotkeys, 0x20, MOD_CONTROL | MOD_ALT));
+        assert!(!matches_any_hotkey(&hotkeys, 0x4B, MOD_CONTROL));
     }
 }

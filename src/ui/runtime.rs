@@ -27,6 +27,7 @@ pub struct SharedRuntimeState {
     pub dirty_ui: bool,
     pub quit_requested: bool,
     pub focus_window_requested: bool,
+    pub command_palette_requested: bool,
 }
 
 impl SharedRuntimeState {
@@ -42,6 +43,7 @@ impl SharedRuntimeState {
             dirty_ui: false,
             quit_requested: false,
             focus_window_requested: false,
+            command_palette_requested: false,
         }
     }
 }
@@ -65,6 +67,7 @@ impl RuntimeHandle {
         let platform = Arc::new(Win32Platform::new());
         platform.set_space_backspace_enabled(config.smart_rules.space_backspace_convert);
         platform.set_shift_backspace_enabled(config.smart_rules.shift_backspace_convert);
+        platform.set_layout_switch_trigger(config.smart_rules.layout_switch_trigger);
         let _ = platform.register_hotkeys(
             &config.hotkey_last_word,
             &config.hotkey_selection,
@@ -73,9 +76,11 @@ impl RuntimeHandle {
             &config.hotkey_undo_last,
         );
         platform.set_paste_fix_hotkey(&config.hotkey_paste_fix);
+        platform.set_extra_hotkeys(&config.hotkey_case_cycle, &config.hotkey_command_palette);
         let hook_rx = platform.subscribe_events();
         let _ = platform.install_keyboard_hook();
         let tray_rx = platform.install_tray().ok();
+        platform.update_tray_indicator(LayoutId::EnUs, false);
 
         let shared = Arc::new(Mutex::new(SharedRuntimeState::new(config, stats)));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -251,6 +256,7 @@ fn should_refresh_context(event: &HookEvent) -> bool {
                 || ch.is_some_and(char::is_whitespace)
         }
         HookEvent::ShiftTap
+        | HookEvent::LayoutTrigger
         | HookEvent::SpaceBackspace
         | HookEvent::ShiftBackspace
         | HookEvent::HotkeyPressed { .. } => true,
@@ -346,6 +352,7 @@ fn sync_foreground_process(
             guard.dirty_ui = true;
             Some((
                 layout,
+                guard.engine_paused,
                 proc_name.to_owned(),
                 guard.config.show_floating_hud,
                 guard.config.hud_position,
@@ -356,8 +363,9 @@ fn sync_foreground_process(
         }
     };
 
-    if let Some((layout, proc_name, show_hud, hud_position, play_sound)) = switch_info {
+    if let Some((layout, paused, proc_name, show_hud, hud_position, play_sound)) = switch_info {
         let _ = platform.switch_layout(layout);
+        platform.update_tray_indicator(layout, paused);
         if show_hud {
             platform.show_hud_at(layout.label(), &proc_name, hud_position);
         }
@@ -400,7 +408,7 @@ fn handle_tray_command(
             let _ = storage.save_config(&config_to_save);
         }
         TrayCommand::SwitchLayout(layout) => {
-            let (config_to_save, show_hud, hud_position, play_sound) = {
+            let (config_to_save, paused, show_hud, hud_position, play_sound) = {
                 let mut guard = shared
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -414,6 +422,7 @@ fn handle_tray_command(
                 guard.dirty_ui = true;
                 (
                     config_to_save,
+                    guard.engine_paused,
                     guard.config.show_floating_hud,
                     guard.config.hud_position,
                     guard.config.sound_feedback,
@@ -423,6 +432,7 @@ fn handle_tray_command(
                 let _ = storage.save_config(&cfg);
             }
             let _ = platform.switch_layout(layout);
+            platform.update_tray_indicator(layout, paused);
             if show_hud {
                 platform.show_hud_at(layout.label(), "Switched from tray", hud_position);
             }
@@ -462,13 +472,17 @@ fn handle_hook_event(
     };
 
     if paused {
-        if let HookEvent::HotkeyPressed { vk_code, modifiers } = event
-            && *vk_code == config.hotkey_toggle_pause.vk_code
-            && *modifiers == config.hotkey_toggle_pause.modifiers
-        {
-            let mut guard = shared.lock().expect("shared runtime mutex poisoned");
-            guard.engine_paused = !guard.engine_paused;
-            guard.dirty_ui = true;
+        if let HookEvent::HotkeyPressed { vk_code, modifiers } = event {
+            if matches_hotkey(*vk_code, *modifiers, &config.hotkey_toggle_pause) {
+                let mut guard = shared.lock().expect("shared runtime mutex poisoned");
+                guard.engine_paused = !guard.engine_paused;
+                let now_paused = guard.engine_paused;
+                guard.dirty_ui = true;
+                drop(guard);
+                platform.update_tray_indicator(active_layout, now_paused);
+            } else if matches_hotkey(*vk_code, *modifiers, &config.hotkey_command_palette) {
+                trigger_command_palette(shared, platform);
+            }
         }
         return;
     }
@@ -490,24 +504,11 @@ fn handle_hook_event(
         }
         HookEvent::ShiftTap => {
             if config.smart_rules.double_shift_toggle {
-                let current = resolve_active_layout(shared, platform, ctx, true);
-                let next = if current == LayoutId::EnUs {
-                    config.active_thai_layout
-                } else {
-                    LayoutId::EnUs
-                };
-                let _ = platform.switch_layout(next);
-                update_cached_layout(ctx, next);
-                if config.show_floating_hud {
-                    platform.show_hud_at(next.label(), "Double-Shift switch", config.hud_position);
-                }
-                if config.sound_feedback {
-                    platform.play_feedback_sound();
-                }
-                let mut guard = shared.lock().expect("shared runtime mutex poisoned");
-                guard.active_layout = next;
-                guard.dirty_ui = true;
+                cycle_active_layout(shared, platform, &config, ctx, "Double-Shift switch");
             }
+        }
+        HookEvent::LayoutTrigger => {
+            cycle_active_layout(shared, platform, &config, ctx, "Layout trigger");
         }
         HookEvent::SpaceBackspace => {
             handle_space_backspace(
@@ -812,6 +813,7 @@ fn convert_word_by_shortcut(
     if platform.replace_text(backspaces, &replacement).is_ok() {
         if target != current {
             let _ = platform.switch_layout(target);
+            platform.update_tray_indicator(target, false);
         }
         update_cached_layout(ctx, target);
         let event_id = record_event(
@@ -854,6 +856,52 @@ fn convert_word_by_shortcut(
     ctx.after_sentence_end = false;
 }
 
+fn matches_hotkey(vk_code: u32, modifiers: u32, binding: &crate::models::HotkeyBinding) -> bool {
+    binding.is_enabled() && vk_code == binding.vk_code && modifiers == binding.modifiers
+}
+
+fn cycle_active_layout(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    platform: &dyn PlatformAdapter,
+    config: &Config,
+    ctx: &mut LoopContext,
+    subtitle: &str,
+) {
+    let current = resolve_active_layout(shared, platform, ctx, true);
+    let next = if current == LayoutId::EnUs {
+        config.active_thai_layout
+    } else {
+        LayoutId::EnUs
+    };
+    let _ = platform.switch_layout(next);
+    update_cached_layout(ctx, next);
+    platform.update_tray_indicator(next, false);
+    if config.show_floating_hud {
+        platform.show_hud_at(next.label(), subtitle, config.hud_position);
+    }
+    if config.sound_feedback {
+        platform.play_feedback_sound();
+    }
+    let mut guard = shared.lock().expect("shared runtime mutex poisoned");
+    guard.active_layout = next;
+    guard.dirty_ui = true;
+}
+
+fn trigger_command_palette(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    platform: &dyn PlatformAdapter,
+) {
+    {
+        let mut guard = shared.lock().expect("shared runtime mutex poisoned");
+        guard.focus_window_requested = true;
+        guard.command_palette_requested = true;
+        guard.dirty_ui = true;
+    }
+    // Call `show_app_window` WITHOUT holding `shared` lock so Win32 `SendMessage*`
+    // can never deadlock with the GPUI UI thread calling `sync_from_runtime()`.
+    let _ = platform.show_app_window();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_hotkey(
     vk_code: u32,
@@ -867,35 +915,17 @@ fn handle_hotkey(
     engine: &TrueLangEngine,
     ctx: &mut LoopContext,
 ) {
-    if vk_code == config.hotkey_toggle_pause.vk_code
-        && modifiers == config.hotkey_toggle_pause.modifiers
-    {
-        let mut guard = shared.lock().expect("shared runtime mutex poisoned");
-        guard.engine_paused = !guard.engine_paused;
-        guard.dirty_ui = true;
-    } else if vk_code == config.hotkey_switch_layout.vk_code
-        && modifiers == config.hotkey_switch_layout.modifiers
-    {
-        let current = resolve_active_layout(shared, platform, ctx, true);
-        let next = if current == LayoutId::EnUs {
-            config.active_thai_layout
-        } else {
-            LayoutId::EnUs
+    if matches_hotkey(vk_code, modifiers, &config.hotkey_toggle_pause) {
+        let now_paused = {
+            let mut guard = shared.lock().expect("shared runtime mutex poisoned");
+            guard.engine_paused = !guard.engine_paused;
+            guard.dirty_ui = true;
+            guard.engine_paused
         };
-        let _ = platform.switch_layout(next);
-        update_cached_layout(ctx, next);
-        if config.show_floating_hud {
-            platform.show_hud_at(next.label(), "Manual layout switch", config.hud_position);
-        }
-        if config.sound_feedback {
-            platform.play_feedback_sound();
-        }
-        let mut guard = shared.lock().expect("shared runtime mutex poisoned");
-        guard.active_layout = next;
-        guard.dirty_ui = true;
-    } else if vk_code == config.hotkey_last_word.vk_code
-        && modifiers == config.hotkey_last_word.modifiers
-    {
+        platform.update_tray_indicator(active_layout, now_paused);
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_switch_layout) {
+        cycle_active_layout(shared, platform, config, ctx, "Manual layout switch");
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_last_word) {
         if ctx.word_buf.is_empty() {
             return;
         }
@@ -935,9 +965,7 @@ fn handle_hotkey(
         }
         ctx.word_buf.clear();
         ctx.last_word_before_space = None;
-    } else if vk_code == config.hotkey_selection.vk_code
-        && modifiers == config.hotkey_selection.modifiers
-    {
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_selection) {
         handle_selection_hotkey(
             config,
             active_layout,
@@ -948,13 +976,9 @@ fn handle_hotkey(
             ctx.stats_tx.as_ref(),
             engine,
         );
-    } else if vk_code == config.hotkey_undo_last.vk_code
-        && modifiers == config.hotkey_undo_last.modifiers
-    {
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_undo_last) {
         handle_undo_last_hotkey(shared, platform, storage, ctx);
-    } else if vk_code == config.hotkey_paste_fix.vk_code
-        && modifiers == config.hotkey_paste_fix.modifiers
-    {
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_paste_fix) {
         handle_paste_fix_hotkey(
             config,
             active_layout,
@@ -965,8 +989,37 @@ fn handle_hotkey(
             ctx.stats_tx.as_ref(),
             engine,
         );
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_case_cycle) {
+        handle_case_cycle_hotkey(config, active_layout, platform);
+    } else if matches_hotkey(vk_code, modifiers, &config.hotkey_command_palette) {
+        trigger_command_palette(shared, platform);
     }
-    let _ = active_layout;
+}
+
+fn handle_case_cycle_hotkey(
+    config: &Config,
+    active_layout: LayoutId,
+    platform: &dyn PlatformAdapter,
+) {
+    let result = platform.paste_transformed(&mut |clipboard_text| {
+        let converted = crate::engine::cycle_text_case(clipboard_text);
+        if converted == clipboard_text {
+            None
+        } else {
+            Some((converted, active_layout))
+        }
+    });
+
+    if let Ok(Some((original, converted, _))) = result
+        && !original.is_empty()
+    {
+        if config.show_floating_hud {
+            platform.show_hud_at("Case", &converted, config.hud_position);
+        }
+        if config.sound_feedback {
+            platform.play_feedback_sound();
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1118,6 +1171,7 @@ fn handle_undo_last_hotkey(
     if platform.replace_text(backspaces, &restore_text).is_ok() {
         let _ = platform.switch_layout(last.from_layout);
         update_cached_layout(ctx, last.from_layout);
+        platform.update_tray_indicator(last.from_layout, false);
         ctx.word_buf.clear();
         ctx.last_word_before_space = None;
 
@@ -1193,6 +1247,7 @@ fn apply_switch_decision(
             if platform.replace_text(backspaces, &text_to_type).is_ok() {
                 if *target_layout != from_layout {
                     let _ = platform.switch_layout(*target_layout);
+                    platform.update_tray_indicator(*target_layout, false);
                 }
                 let event_id = record_event(
                     shared,
@@ -2710,5 +2765,233 @@ mod tests {
 
         assert!(platform.shown.load(Ordering::Relaxed));
         assert!(shared.lock().expect("shared").quit_requested);
+    }
+
+    #[test]
+    fn layout_trigger_cycles_layout_hud_sound_and_tray_indicator() {
+        struct TriggerMock {
+            layout: Mutex<LayoutId>,
+            hud: Mutex<Vec<(String, String)>>,
+            tray: Mutex<Vec<(LayoutId, bool)>>,
+            sounds: Mutex<usize>,
+        }
+        impl PlatformAdapter for TriggerMock {
+            fn install_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn uninstall_keyboard_hook(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn register_hotkeys(
+                &self,
+                _: &HotkeyBinding,
+                _: &HotkeyBinding,
+                _: &HotkeyBinding,
+                _: &HotkeyBinding,
+                _: &HotkeyBinding,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn foreground_window(&self) -> Option<ForegroundWindow> {
+                None
+            }
+            fn active_layout(&self) -> Option<LayoutId> {
+                Some(*self.layout.lock().expect("layout"))
+            }
+            fn switch_layout(&self, layout: LayoutId) -> anyhow::Result<()> {
+                *self.layout.lock().expect("layout") = layout;
+                Ok(())
+            }
+            fn replace_text(&self, _: usize, _: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn replace_selection(
+                &self,
+                _: &dyn Fn(&str) -> String,
+            ) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn set_launch_on_startup(&self, _: bool) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn show_hud_at(&self, title: &str, subtitle: &str, _: crate::models::HudPosition) {
+                self.hud
+                    .lock()
+                    .expect("hud")
+                    .push((title.to_owned(), subtitle.to_owned()));
+            }
+            fn play_feedback_sound(&self) {
+                *self.sounds.lock().expect("sounds") += 1;
+            }
+            fn update_tray_indicator(&self, layout: LayoutId, paused: bool) {
+                self.tray.lock().expect("tray").push((layout, paused));
+            }
+        }
+
+        let cfg = Config {
+            sound_feedback: true,
+            ..Config::default()
+        };
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::new(cfg, Stats::default())));
+        let platform = TriggerMock {
+            layout: Mutex::new(LayoutId::EnUs),
+            hud: Mutex::new(Vec::new()),
+            tray: Mutex::new(Vec::new()),
+            sounds: Mutex::new(0),
+        };
+        let storage = NoopStorage;
+        let engine = TrueLangEngine::new();
+        let mut ctx = LoopContext::default();
+
+        handle_hook_event(
+            &HookEvent::LayoutTrigger,
+            &shared,
+            &platform,
+            &storage,
+            &engine,
+            &mut ctx,
+        );
+
+        assert_eq!(
+            *platform.layout.lock().expect("layout"),
+            LayoutId::ThKedmanee
+        );
+        assert_eq!(
+            shared.lock().expect("shared").active_layout,
+            LayoutId::ThKedmanee
+        );
+        assert_eq!(
+            *platform.tray.lock().expect("tray"),
+            vec![(LayoutId::ThKedmanee, false)]
+        );
+        assert_eq!(*platform.sounds.lock().expect("sounds"), 1);
+        assert_eq!(platform.hud.lock().expect("hud").len(), 1);
+    }
+
+    struct ExtraHotkeyMock {
+        clipboard: Mutex<String>,
+        hud: Mutex<Vec<(String, String)>>,
+        sounds: Mutex<usize>,
+        shown: AtomicBool,
+    }
+    impl PlatformAdapter for ExtraHotkeyMock {
+        fn install_keyboard_hook(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn uninstall_keyboard_hook(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn register_hotkeys(
+            &self,
+            _: &HotkeyBinding,
+            _: &HotkeyBinding,
+            _: &HotkeyBinding,
+            _: &HotkeyBinding,
+            _: &HotkeyBinding,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn foreground_window(&self) -> Option<ForegroundWindow> {
+            None
+        }
+        fn active_layout(&self) -> Option<LayoutId> {
+            Some(LayoutId::EnUs)
+        }
+        fn switch_layout(&self, _: LayoutId) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn replace_text(&self, _: usize, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn replace_selection(&self, _: &dyn Fn(&str) -> String) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn paste_transformed(
+            &self,
+            transform: &mut dyn FnMut(&str) -> Option<(String, LayoutId)>,
+        ) -> anyhow::Result<Option<(String, String, LayoutId)>> {
+            let mut clip = self.clipboard.lock().expect("clip");
+            let original = clip.clone();
+            if let Some((converted, layout)) = transform(&original) {
+                *clip = converted.clone();
+                return Ok(Some((original, converted, layout)));
+            }
+            Ok(None)
+        }
+        fn set_launch_on_startup(&self, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn show_app_window(&self) -> anyhow::Result<()> {
+            self.shown.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        fn show_hud_at(&self, title: &str, subtitle: &str, _: crate::models::HudPosition) {
+            self.hud
+                .lock()
+                .expect("hud")
+                .push((title.to_owned(), subtitle.to_owned()));
+        }
+        fn play_feedback_sound(&self) {
+            *self.sounds.lock().expect("sounds") += 1;
+        }
+    }
+
+    #[test]
+    fn case_cycle_and_command_palette_hotkeys_work() {
+        let cfg = Config {
+            sound_feedback: true,
+            ..Config::default()
+        };
+        let case_vk = cfg.hotkey_case_cycle.vk_code;
+        let case_mod = cfg.hotkey_case_cycle.modifiers;
+        let pal_vk = cfg.hotkey_command_palette.vk_code;
+        let pal_mod = cfg.hotkey_command_palette.modifiers;
+
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::new(cfg, Stats::default())));
+        let platform = ExtraHotkeyMock {
+            clipboard: Mutex::new(String::from("hello world")),
+            hud: Mutex::new(Vec::new()),
+            sounds: Mutex::new(0),
+            shown: AtomicBool::new(false),
+        };
+        let storage = NoopStorage;
+        let engine = TrueLangEngine::new();
+        let mut ctx = LoopContext::default();
+
+        handle_hook_event(
+            &HookEvent::HotkeyPressed {
+                vk_code: case_vk,
+                modifiers: case_mod,
+            },
+            &shared,
+            &platform,
+            &storage,
+            &engine,
+            &mut ctx,
+        );
+
+        assert_eq!(*platform.clipboard.lock().expect("clip"), "HELLO WORLD");
+        assert_eq!(
+            *platform.hud.lock().expect("hud"),
+            vec![(String::from("Case"), String::from("HELLO WORLD"))]
+        );
+        assert_eq!(*platform.sounds.lock().expect("sounds"), 1);
+
+        handle_hook_event(
+            &HookEvent::HotkeyPressed {
+                vk_code: pal_vk,
+                modifiers: pal_mod,
+            },
+            &shared,
+            &platform,
+            &storage,
+            &engine,
+            &mut ctx,
+        );
+
+        assert!(platform.shown.load(Ordering::Relaxed));
+        let guard = shared.lock().expect("shared");
+        assert!(guard.focus_window_requested);
+        assert!(guard.command_palette_requested);
     }
 }

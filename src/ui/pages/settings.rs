@@ -2,7 +2,10 @@
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px, rgb};
 
-use crate::models::{HudPosition, LayoutId, ThemeMode, UiLanguage};
+use crate::models::{
+    HudPosition, LayoutId, LayoutSwitchTrigger, SwitchSensitivity, ThemeMode, UiLanguage,
+    hotkey_conflicts,
+};
 use crate::ui::components::{
     action_button, hotkey_keycaps, keycap, section_header, sub_pill_button, telemetry_card,
     text_input_box, toggle_switch,
@@ -363,18 +366,20 @@ fn render_feedback_and_startup_rows(
 fn hotkey_rows(
     view: &TrueLangView,
     lang: UiLanguage,
-) -> [(&'static str, &'static str, &str, HotkeyTarget); 6] {
+) -> [(&'static str, &'static str, &str, bool, HotkeyTarget); 8] {
     [
         (
-            tr(lang, "Convert last word", "แปลงคำล่าสุด"),
+            tr(lang, "Last word", "แปลงคำล่าสุด"),
             tr(lang, "Fix most recently typed word", "แก้ไขคำที่เพิ่งพิมพ์ผิดล่าสุด"),
             &view.config.hotkey_last_word.display,
+            view.config.hotkey_last_word.is_enabled(),
             HotkeyTarget::LastWord,
         ),
         (
-            tr(lang, "Convert selection", "แปลงข้อความที่เลือก"),
+            tr(lang, "Selection", "แปลงข้อความที่เลือก"),
             tr(lang, "Convert highlighted text", "แก้ไขข้อความที่ลากคลุมไว้"),
             &view.config.hotkey_selection.display,
+            view.config.hotkey_selection.is_enabled(),
             HotkeyTarget::Selection,
         ),
         (
@@ -385,6 +390,7 @@ fn hotkey_rows(
                 "แปลงภาษาข้อความในคลิปบอร์ดแล้ววางทันที",
             ),
             &view.config.hotkey_paste_fix.display,
+            view.config.hotkey_paste_fix.is_enabled(),
             HotkeyTarget::PasteFix,
         ),
         (
@@ -395,29 +401,68 @@ fn hotkey_rows(
                 "หยุดชั่วคราวหรือกลับมาตรวจจับคีย์บอร์ด",
             ),
             &view.config.hotkey_toggle_pause.display,
+            view.config.hotkey_toggle_pause.is_enabled(),
             HotkeyTarget::TogglePause,
         ),
         (
-            tr(lang, "Manual layout switch", "สลับภาษาด้วยตนเอง"),
+            tr(lang, "Switch layout", "สลับภาษาด้วยตนเอง"),
             tr(
                 lang,
                 "Cycle EN and paired Thai layout",
                 "สลับระหว่าง EN และแป้นพิมพ์ไทยที่ตั้งไว้",
             ),
             &view.config.hotkey_switch_layout.display,
+            view.config.hotkey_switch_layout.is_enabled(),
             HotkeyTarget::SwitchLayout,
         ),
         (
-            tr(lang, "Undo last auto-switch", "เลิกทำการสลับล่าสุด"),
+            tr(lang, "Undo last", "เลิกทำการสลับล่าสุด"),
             tr(
                 lang,
                 "Revert last auto fix & ignore word",
                 "ย้อนกลับคำที่แก้ล่าสุดและเพิ่มลงรายการยกเว้น",
             ),
             &view.config.hotkey_undo_last.display,
+            view.config.hotkey_undo_last.is_enabled(),
             HotkeyTarget::UndoLast,
         ),
+        (
+            tr(lang, "Case cycle", "สลับตัวพิมพ์ใหญ่-เล็ก"),
+            tr(
+                lang,
+                "Cycle clipboard text UPPER / lower / Title",
+                "สลับรูปแบบตัวพิมพ์ในคลิปบอร์ด (ใหญ่ / เล็ก / คำ)",
+            ),
+            &view.config.hotkey_case_cycle.display,
+            view.config.hotkey_case_cycle.is_enabled(),
+            HotkeyTarget::CaseCycle,
+        ),
+        (
+            tr(lang, "Command palette", "แผงคำสั่งด่วน"),
+            tr(
+                lang,
+                "Open quick convert, snippets & actions",
+                "เปิดแผงแปลงภาษาด่วน สไนปเป็ต และคำสั่ง",
+            ),
+            &view.config.hotkey_command_palette.display,
+            view.config.hotkey_command_palette.is_enabled(),
+            HotkeyTarget::CommandPalette,
+        ),
     ]
+}
+
+fn slot_label(slot: &str, lang: UiLanguage) -> &'static str {
+    match slot {
+        "last_word" => tr(lang, "Last word", "แปลงคำล่าสุด"),
+        "selection" => tr(lang, "Selection", "แปลงข้อความที่เลือก"),
+        "paste_fix" => tr(lang, "Paste & Fix", "วางและแก้ไข"),
+        "toggle_pause" => tr(lang, "Toggle pause", "หยุด/เริ่มการทำงาน"),
+        "switch_layout" => tr(lang, "Switch layout", "สลับภาษา"),
+        "undo_last" => tr(lang, "Undo last", "เลิกทำการสลับล่าสุด"),
+        "case_cycle" => tr(lang, "Case cycle", "สลับตัวพิมพ์"),
+        "command_palette" => tr(lang, "Command palette", "แผงคำสั่งด่วน"),
+        _ => "Shortcut",
+    }
 }
 
 fn render_hotkeys_section(
@@ -427,11 +472,12 @@ fn render_hotkeys_section(
 ) -> AnyElement {
     let lang = view.config.ui_language;
     let rows = hotkey_rows(view, lang);
+    let conflicts = hotkey_conflicts(&view.config);
 
     let preset_row = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(action_button(
             "hotkey-preset-classic",
             tr(lang, "Classic", "คลาสสิก"),
@@ -472,37 +518,197 @@ fn render_hotkeys_section(
                 .child(preset_row),
         );
 
-    for (idx, (label, desc, display, target)) in rows.into_iter().enumerate() {
-        let is_capturing = view.capturing_hotkey == Some(target);
-        let control = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .flex_shrink_0()
-            .child(if is_capturing {
-                keycap(tr(lang, "Press keys", "กดปุ่ม..."), true, t)
-            } else {
-                hotkey_keycaps(display, t)
-            })
-            .child(action_button(
-                ("hotkey-change", idx),
-                if is_capturing {
-                    tr(lang, "Cancel", "ยกเลิก")
-                } else {
-                    tr(lang, "Edit", "แก้ไข")
-                },
-                false,
-                t,
-                cx.listener(move |this, _ev, win, cx| {
-                    this.toggle_hotkey_capture(target, win, cx);
-                }),
-            ))
-            .into_any_element();
+    if !conflicts.is_empty() {
+        let pairs: Vec<String> = conflicts
+            .iter()
+            .map(|(a, b)| format!("{} <-> {}", slot_label(a, lang), slot_label(b, lang)))
+            .collect();
+        panel = panel.child(
+            div()
+                .px(px(6.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(rgb(t.status_warn_bg()))
+                .border_1()
+                .border_color(rgb(t.status_warn))
+                .text_xs()
+                .text_color(rgb(t.status_warn))
+                .child(format!(
+                    "{}: {}",
+                    tr(lang, "Shortcut conflict", "คีย์ลัดซ้ำกัน"),
+                    pairs.join(", ")
+                )),
+        );
+    }
 
-        panel = panel.child(setting_row(label, desc, control, t));
+    for (idx, (label, desc, display, enabled, target)) in rows.into_iter().enumerate() {
+        panel = panel.child(render_hotkey_row(
+            view, idx, label, desc, display, enabled, target, lang, t, cx,
+        ));
     }
 
     panel.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_hotkey_row(
+    view: &TrueLangView,
+    idx: usize,
+    label: &'static str,
+    desc: &'static str,
+    display: &str,
+    enabled: bool,
+    target: HotkeyTarget,
+    lang: UiLanguage,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    let is_capturing = view.capturing_hotkey == Some(target);
+    let control = div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .flex_shrink_0()
+        .child(if is_capturing {
+            keycap(tr(lang, "Press keys", "กดปุ่ม..."), true, t)
+        } else if !enabled {
+            keycap(tr(lang, "Disabled", "ปิดใช้งาน"), false, t)
+        } else {
+            hotkey_keycaps(display, t)
+        })
+        .child(action_button(
+            ("hotkey-change", idx),
+            if is_capturing {
+                tr(lang, "Cancel", "ยกเลิก")
+            } else {
+                tr(lang, "Change", "เปลี่ยน")
+            },
+            false,
+            t,
+            cx.listener(move |this, _ev, win, cx| {
+                this.toggle_hotkey_capture(target, win, cx);
+            }),
+        ))
+        .child(action_button(
+            ("hotkey-reset", idx),
+            tr(lang, "Reset", "รีเซ็ต"),
+            false,
+            t,
+            cx.listener(move |this, _ev, _win, cx| {
+                this.reset_hotkey(target, cx);
+            }),
+        ))
+        .child(action_button(
+            ("hotkey-clear", idx),
+            tr(lang, "Clear", "ล้าง"),
+            false,
+            t,
+            cx.listener(move |this, _ev, _win, cx| {
+                this.clear_hotkey(target, cx);
+            }),
+        ))
+        .into_any_element();
+
+    setting_row(label, desc, control, t)
+}
+
+fn render_layout_trigger_pills(
+    active: LayoutSwitchTrigger,
+    lang: UiLanguage,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    let options = [
+        (
+            "set-trigger-off",
+            tr(lang, "Off", "ปิด"),
+            LayoutSwitchTrigger::None,
+        ),
+        (
+            "set-trigger-capslock",
+            tr(lang, "CapsLock", "CapsLock"),
+            LayoutSwitchTrigger::CapsLockTap,
+        ),
+        (
+            "set-trigger-rshift",
+            tr(lang, "Right Shift", "Shift ขวา"),
+            LayoutSwitchTrigger::RightShiftTap,
+        ),
+        (
+            "set-trigger-dctrl",
+            tr(lang, "Double-Ctrl", "Ctrl สองครั้ง"),
+            LayoutSwitchTrigger::DoubleCtrlTap,
+        ),
+    ];
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0()
+        .children(options.into_iter().map(|(id, label, trigger)| {
+            sub_pill_button(
+                id,
+                label,
+                active == trigger,
+                t,
+                cx.listener(move |this, _ev, _win, cx| {
+                    if this.config.smart_rules.layout_switch_trigger != trigger {
+                        this.config.smart_rules.layout_switch_trigger = trigger;
+                        this.persist_config();
+                        cx.notify();
+                    }
+                }),
+            )
+        }))
+        .into_any_element()
+}
+
+fn render_sensitivity_pills(
+    active: SwitchSensitivity,
+    lang: UiLanguage,
+    t: ThemeTokens,
+    cx: &mut Context<TrueLangView>,
+) -> AnyElement {
+    let options = [
+        (
+            "set-sens-conservative",
+            tr(lang, "Conservative", "ระมัดระวัง"),
+            SwitchSensitivity::Conservative,
+        ),
+        (
+            "set-sens-balanced",
+            tr(lang, "Balanced", "สมดุล"),
+            SwitchSensitivity::Balanced,
+        ),
+        (
+            "set-sens-aggressive",
+            tr(lang, "Aggressive", "รวดเร็ว"),
+            SwitchSensitivity::Aggressive,
+        ),
+    ];
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0()
+        .children(options.into_iter().map(|(id, label, sensitivity)| {
+            sub_pill_button(
+                id,
+                label,
+                active == sensitivity,
+                t,
+                cx.listener(move |this, _ev, _win, cx| {
+                    if this.config.smart_rules.sensitivity != sensitivity {
+                        this.config.smart_rules.sensitivity = sensitivity;
+                        this.persist_config();
+                        cx.notify();
+                    }
+                }),
+            )
+        }))
+        .into_any_element()
 }
 
 fn render_smart_rules_section(
@@ -558,6 +764,26 @@ fn render_smart_rules_section(
             t,
         ))
         .child(render_backspace_smart_rules(view, t, cx))
+        .child(setting_row(
+            tr(lang, "Layout trigger", "ปุ่มลัดสลับภาษา"),
+            tr(
+                lang,
+                "Dedicated single/double-tap key to switch layout",
+                "ปุ่มกดเดี่ยวหรือสองครั้งเพื่อสลับภาษาทันที",
+            ),
+            render_layout_trigger_pills(view.config.smart_rules.layout_switch_trigger, lang, t, cx),
+            t,
+        ))
+        .child(setting_row(
+            tr(lang, "Sensitivity", "ความไวการตรวจจับ"),
+            tr(
+                lang,
+                "How aggressively mid-word auto-switch triggers",
+                "ระดับความไวในการสลับภาษาอัตโนมัติระหว่างพิมพ์",
+            ),
+            render_sensitivity_pills(view.config.smart_rules.sensitivity, lang, t, cx),
+            t,
+        ))
         .child(render_extra_smart_rules(view, t, cx))
         .into_any_element()
 }

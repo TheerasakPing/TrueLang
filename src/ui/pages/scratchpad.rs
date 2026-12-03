@@ -167,6 +167,16 @@ fn render_samples_bar(
                 .items_center()
                 .gap(px(4.0))
                 .child(action_button(
+                    "scratchpad-case",
+                    tr(lang, "Case", "ตัวพิมพ์"),
+                    false,
+                    t,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let cycled = crate::engine::cycle_text_case(&this.scratchpad_input);
+                        this.set_scratchpad_text(cycled, cx);
+                    }),
+                ))
+                .child(action_button(
                     "scratchpad-paste",
                     tr(lang, "Paste", "วาง"),
                     false,

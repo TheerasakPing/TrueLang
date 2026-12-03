@@ -4,10 +4,11 @@ mod detector;
 mod keymap;
 pub mod lexicon;
 
-pub use detector::is_code_token;
+pub use detector::{cycle_text_case, is_code_token};
 
 use crate::models::{
     AppAction, Config, DictionaryEntry, DictionaryKind, LayoutId, SmartRulesConfig,
+    SwitchSensitivity,
 };
 
 /// Result of inspecting a word at a boundary for auto-switching.
@@ -122,11 +123,12 @@ impl TrueLangEngine {
             return SwitchDecision::Keep;
         }
 
-        self.evaluate_mid_word(
+        self.evaluate_mid_word_with_sensitivity(
             word,
             current_layout,
             config.active_thai_layout,
             &config.dictionary,
+            config.smart_rules.sensitivity,
         )
     }
 
@@ -139,7 +141,31 @@ impl TrueLangEngine {
         thai_layout: LayoutId,
         dictionary: &[DictionaryEntry],
     ) -> SwitchDecision {
-        if word.trim().is_empty() || word.chars().count() < 3 {
+        self.evaluate_mid_word_with_sensitivity(
+            word,
+            current_layout,
+            thai_layout,
+            dictionary,
+            SwitchSensitivity::Balanced,
+        )
+    }
+
+    /// Evaluates a partial word mid-typing with an explicit [`SwitchSensitivity`] level.
+    #[must_use]
+    pub fn evaluate_mid_word_with_sensitivity(
+        &self,
+        word: &str,
+        current_layout: LayoutId,
+        thai_layout: LayoutId,
+        dictionary: &[DictionaryEntry],
+        sensitivity: SwitchSensitivity,
+    ) -> SwitchDecision {
+        let min_len = match sensitivity {
+            SwitchSensitivity::Conservative => 4,
+            SwitchSensitivity::Balanced => 3,
+            SwitchSensitivity::Aggressive => 2,
+        };
+        if word.trim().is_empty() || word.chars().count() < min_len {
             return SwitchDecision::Keep;
         }
 
@@ -159,9 +185,12 @@ impl TrueLangEngine {
             return SwitchDecision::Keep;
         }
 
-        if let Some(target_layout) =
-            detector::detect_intended_layout_mid_word(word, current_layout, thai_layout)
-            && target_layout != current_layout
+        if let Some(target_layout) = detector::detect_intended_layout_mid_word_with_sensitivity(
+            word,
+            current_layout,
+            thai_layout,
+            sensitivity,
+        ) && target_layout != current_layout
         {
             let replacement = self.convert(word, current_layout, target_layout);
             if replacement != word {
@@ -914,5 +943,83 @@ mod tests {
                 replacement: String::from("ขอ"),
             }
         );
+    }
+
+    #[test]
+    fn switch_sensitivity_controls_mid_word_aggressiveness() {
+        let eng = engine();
+        let mut cfg = pro_config();
+
+        // Conservative: requires exact target lexicon match with len >= 4
+        cfg.smart_rules.sensitivity = SwitchSensitivity::Conservative;
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("l;y", LayoutId::EnUs, &cfg, None),
+            SwitchDecision::Keep
+        );
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("้ำส", LayoutId::ThKedmanee, &cfg, None),
+            SwitchDecision::Keep
+        );
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("l;ylfu", LayoutId::EnUs, &cfg, None),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::ThKedmanee,
+                replacement: String::from("สวัสดี"),
+            }
+        );
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("้ำสสน", LayoutId::ThKedmanee, &cfg, None),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::EnUs,
+                replacement: String::from("hello"),
+            }
+        );
+        // Normal boundary switching remains unchanged under Conservative
+        assert_eq!(
+            eng.evaluate_word_with_config("wfh", LayoutId::EnUs, &cfg, None, false),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::ThKedmanee,
+                replacement: String::from("ได้"),
+            }
+        );
+
+        // Aggressive: triggers at >= 2 chars on impossible cluster / strong target prefix margin
+        cfg.smart_rules.sensitivity = SwitchSensitivity::Aggressive;
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("l;", LayoutId::EnUs, &cfg, None),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::ThKedmanee,
+                replacement: String::from("สว"),
+            }
+        );
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("้ำ", LayoutId::ThKedmanee, &cfg, None),
+            SwitchDecision::Convert {
+                target_layout: LayoutId::EnUs,
+                replacement: String::from("he"),
+            }
+        );
+        // Normal 2-char prefixes still must not falsely trigger
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("th", LayoutId::EnUs, &cfg, None),
+            SwitchDecision::Keep
+        );
+        assert_eq!(
+            eng.evaluate_mid_word_with_config("สว", LayoutId::ThKedmanee, &cfg, None),
+            SwitchDecision::Keep
+        );
+    }
+
+    #[test]
+    fn cycle_text_case_cycles_ascii_and_preserves_thai() {
+        assert_eq!(cycle_text_case("hello world"), "HELLO WORLD");
+        assert_eq!(cycle_text_case("HELLO WORLD"), "Hello World");
+        assert_eq!(cycle_text_case("Hello World"), "hello world");
+        assert_eq!(cycle_text_case("hELLO"), "hello");
+        assert_eq!(cycle_text_case("สวัสดี hello"), "สวัสดี HELLO");
+        assert_eq!(cycle_text_case("สวัสดี HELLO"), "สวัสดี Hello");
+        assert_eq!(cycle_text_case("สวัสดี Hello"), "สวัสดี hello");
+        assert_eq!(cycle_text_case("สวัสดี"), "สวัสดี");
+        assert_eq!(cycle_text_case("123!"), "123!");
     }
 }

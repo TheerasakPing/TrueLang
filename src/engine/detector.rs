@@ -1,6 +1,6 @@
 //! Smart layout detection using Thai and English linguistic validity heuristics.
 
-use crate::models::LayoutId;
+use crate::models::{LayoutId, SwitchSensitivity};
 
 use super::keymap::convert_text;
 use super::lexicon;
@@ -226,18 +226,96 @@ pub fn detect_intended_layout(token: &str, thai_layout: LayoutId) -> Option<Layo
     }
 }
 
-/// Infers the intended layout while typing mid-word (before any space/punctuation boundary).
+/// Cycles the case of ASCII letters in `text`:
+/// - all-lowercase -> `UPPERCASE`
+/// - all-uppercase -> `Title Case`
+/// - otherwise -> `lowercase`
 ///
-/// Only triggers on high-confidence wrong-layout input so normal typing never suffers
-/// false-positive switches mid-word.
+/// Non-ASCII characters (including Thai) are preserved unchanged.
 #[must_use]
-pub fn detect_intended_layout_mid_word(
+pub fn cycle_text_case(text: &str) -> String {
+    let mut has_ascii_alpha = false;
+    let mut all_lower = true;
+    let mut all_upper = true;
+
+    for ch in text.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_ascii_alpha = true;
+            if ch.is_ascii_uppercase() {
+                all_lower = false;
+            }
+            if ch.is_ascii_lowercase() {
+                all_upper = false;
+            }
+        }
+    }
+
+    if !has_ascii_alpha {
+        return text.to_string();
+    }
+
+    if all_lower {
+        return text
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphabetic() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                }
+            })
+            .collect();
+    }
+
+    if all_upper {
+        let mut out = String::with_capacity(text.len());
+        let mut at_word_start = true;
+        for ch in text.chars() {
+            if ch.is_ascii_alphabetic() {
+                if at_word_start {
+                    out.push(ch.to_ascii_uppercase());
+                    at_word_start = false;
+                } else {
+                    out.push(ch.to_ascii_lowercase());
+                }
+            } else {
+                out.push(ch);
+                if ch.is_whitespace() || (!ch.is_alphanumeric() && ch != '\'') {
+                    at_word_start = true;
+                } else if ch.is_ascii_digit() {
+                    at_word_start = false;
+                }
+            }
+        }
+        return out;
+    }
+
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphabetic() {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Infers the intended layout while typing mid-word using the configured [`SwitchSensitivity`].
+#[must_use]
+pub fn detect_intended_layout_mid_word_with_sensitivity(
     token: &str,
     current_layout: LayoutId,
     thai_layout: LayoutId,
+    sensitivity: SwitchSensitivity,
 ) -> Option<LayoutId> {
     let trimmed = token.trim();
-    if is_ignored_token(trimmed) || trimmed.chars().count() < 3 {
+    let min_len = match sensitivity {
+        SwitchSensitivity::Conservative => 4,
+        SwitchSensitivity::Balanced => 3,
+        SwitchSensitivity::Aggressive => 2,
+    };
+    if is_ignored_token(trimmed) || trimmed.chars().count() < min_len {
         return None;
     }
 
@@ -265,14 +343,30 @@ pub fn detect_intended_layout_mid_word(
             return Some(thai_target);
         }
 
-        if lexicon::has_thai_prefix(&converted_th)
-            && has_en_wrong_layout_signal(trimmed)
-            && thai_score > en_score + 2.5
-        {
-            return Some(thai_target);
+        match sensitivity {
+            SwitchSensitivity::Conservative => None,
+            SwitchSensitivity::Balanced => {
+                if lexicon::has_thai_prefix(&converted_th)
+                    && has_en_wrong_layout_signal(trimmed)
+                    && thai_score > en_score + 2.5
+                {
+                    return Some(thai_target);
+                }
+                None
+            }
+            SwitchSensitivity::Aggressive => {
+                if ((lexicon::has_thai_prefix(&converted_th)
+                    || has_en_wrong_layout_signal(trimmed))
+                    && thai_score > en_score + 2.0)
+                    || (lexicon::has_thai_prefix(&converted_th)
+                        && has_en_wrong_layout_signal(trimmed)
+                        && thai_score > en_score + 1.2)
+                {
+                    return Some(thai_target);
+                }
+                None
+            }
         }
-
-        None
     } else {
         if !trimmed.chars().any(is_thai_char) {
             return None;
@@ -289,14 +383,30 @@ pub fn detect_intended_layout_mid_word(
             return Some(LayoutId::EnUs);
         }
 
-        if lexicon::has_english_prefix(&converted_en)
-            && has_thai_wrong_layout_signal(trimmed)
-            && en_score > thai_score + 2.5
-        {
-            return Some(LayoutId::EnUs);
+        match sensitivity {
+            SwitchSensitivity::Conservative => None,
+            SwitchSensitivity::Balanced => {
+                if lexicon::has_english_prefix(&converted_en)
+                    && has_thai_wrong_layout_signal(trimmed)
+                    && en_score > thai_score + 2.5
+                {
+                    return Some(LayoutId::EnUs);
+                }
+                None
+            }
+            SwitchSensitivity::Aggressive => {
+                if ((lexicon::has_english_prefix(&converted_en)
+                    || has_thai_wrong_layout_signal(trimmed))
+                    && en_score > thai_score + 2.0)
+                    || (lexicon::has_english_prefix(&converted_en)
+                        && has_thai_wrong_layout_signal(trimmed)
+                        && en_score > thai_score + 1.2)
+                {
+                    return Some(LayoutId::EnUs);
+                }
+                None
+            }
         }
-
-        None
     }
 }
 

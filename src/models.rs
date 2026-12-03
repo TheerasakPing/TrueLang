@@ -88,6 +88,24 @@ pub struct HotkeyBinding {
     pub display: String,
 }
 
+impl HotkeyBinding {
+    /// Returns a disabled hotkey binding (`vk_code == 0`).
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            modifiers: 0,
+            vk_code: 0,
+            display: String::from("Disabled"),
+        }
+    }
+
+    /// Returns `true` when this hotkey binding is enabled (`vk_code != 0`).
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.vk_code != 0
+    }
+}
+
 /// Per-application behavior rule (Pro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +151,27 @@ const fn default_true() -> bool {
     true
 }
 
+/// Aggressiveness level for real-time mid-word layout auto-switching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchSensitivity {
+    Conservative,
+    #[default]
+    Balanced,
+    Aggressive,
+}
+
+/// Dedicated key-tap trigger for switching the active keyboard layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutSwitchTrigger {
+    #[default]
+    None,
+    CapsLockTap,
+    RightShiftTap,
+    DoubleCtrlTap,
+}
+
 /// Smart typing correction rules (Pro).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -157,6 +196,12 @@ pub struct SmartRulesConfig {
     /// Skip auto-converting developer / IDE code tokens (`camelCase`, `snake_case`, CLI flags, hex, etc.).
     #[serde(default = "default_true")]
     pub ide_smart_mode: bool,
+    /// Sensitivity level for mid-word auto-switching.
+    #[serde(default)]
+    pub sensitivity: SwitchSensitivity,
+    /// Dedicated single/double-tap key trigger for switching layouts.
+    #[serde(default)]
+    pub layout_switch_trigger: LayoutSwitchTrigger,
 }
 
 impl Default for SmartRulesConfig {
@@ -170,6 +215,8 @@ impl Default for SmartRulesConfig {
             double_shift_window_ms: 350,
             auto_capitalize: false,
             ide_smart_mode: true,
+            sensitivity: SwitchSensitivity::default(),
+            layout_switch_trigger: LayoutSwitchTrigger::default(),
         }
     }
 }
@@ -222,6 +269,70 @@ fn default_hotkey_paste_fix() -> HotkeyBinding {
     }
 }
 
+fn default_hotkey_case_cycle() -> HotkeyBinding {
+    HotkeyBinding {
+        modifiers: 0x0002 | 0x0004, // Ctrl + Shift
+        vk_code: 0x55,              // U
+        display: String::from("Ctrl+Shift+U"),
+    }
+}
+
+fn default_hotkey_command_palette() -> HotkeyBinding {
+    HotkeyBinding {
+        modifiers: 0x0002, // Ctrl
+        vk_code: 0x4B,     // K
+        display: String::from("Ctrl+K"),
+    }
+}
+
+/// Returns the default [`HotkeyBinding`] for a named hotkey slot, if recognized.
+#[must_use]
+pub fn default_hotkey_for(slot: &str) -> Option<HotkeyBinding> {
+    match slot {
+        "last_word" | "hotkey_last_word" => Some(default_hotkey_last_word()),
+        "selection" | "hotkey_selection" => Some(default_hotkey_selection()),
+        "toggle_pause" | "hotkey_toggle_pause" => Some(default_hotkey_toggle_pause()),
+        "switch_layout" | "hotkey_switch_layout" => Some(default_hotkey_switch_layout()),
+        "undo_last" | "hotkey_undo_last" => Some(default_hotkey_undo_last()),
+        "paste_fix" | "hotkey_paste_fix" => Some(default_hotkey_paste_fix()),
+        "case_cycle" | "hotkey_case_cycle" => Some(default_hotkey_case_cycle()),
+        "command_palette" | "hotkey_command_palette" => Some(default_hotkey_command_palette()),
+        _ => None,
+    }
+}
+
+/// Detects duplicate enabled `(modifiers, vk_code)` bindings across all 8 hotkeys in [`Config`].
+#[must_use]
+pub fn hotkey_conflicts(config: &Config) -> Vec<(&'static str, &'static str)> {
+    let slots = [
+        ("last_word", &config.hotkey_last_word),
+        ("selection", &config.hotkey_selection),
+        ("toggle_pause", &config.hotkey_toggle_pause),
+        ("switch_layout", &config.hotkey_switch_layout),
+        ("undo_last", &config.hotkey_undo_last),
+        ("paste_fix", &config.hotkey_paste_fix),
+        ("case_cycle", &config.hotkey_case_cycle),
+        ("command_palette", &config.hotkey_command_palette),
+    ];
+
+    let mut conflicts = Vec::new();
+    for i in 0..slots.len() {
+        let (slot_a, bind_a) = slots[i];
+        if !bind_a.is_enabled() {
+            continue;
+        }
+        for (slot_b, bind_b) in slots.iter().skip(i + 1) {
+            if bind_b.is_enabled()
+                && bind_a.modifiers == bind_b.modifiers
+                && bind_a.vk_code == bind_b.vk_code
+            {
+                conflicts.push((slot_a, *slot_b));
+            }
+        }
+    }
+    conflicts
+}
+
 /// Full persisted application configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -248,6 +359,12 @@ pub struct Config {
     /// Hotkey to convert clipboard text and paste it immediately.
     #[serde(default = "default_hotkey_paste_fix")]
     pub hotkey_paste_fix: HotkeyBinding,
+    /// Hotkey to cycle the case of selected or last-typed ASCII text.
+    #[serde(default = "default_hotkey_case_cycle")]
+    pub hotkey_case_cycle: HotkeyBinding,
+    /// Hotkey to open the quick command palette.
+    #[serde(default = "default_hotkey_command_palette")]
+    pub hotkey_command_palette: HotkeyBinding,
     /// Show the compact floating HUD badge on layout switch or correction.
     pub show_floating_hud: bool,
     /// Floating HUD placement preference.
@@ -280,6 +397,8 @@ impl Default for Config {
             hotkey_switch_layout: default_hotkey_switch_layout(),
             hotkey_undo_last: default_hotkey_undo_last(),
             hotkey_paste_fix: default_hotkey_paste_fix(),
+            hotkey_case_cycle: default_hotkey_case_cycle(),
+            hotkey_command_palette: default_hotkey_command_palette(),
             show_floating_hud: true,
             hud_position: HudPosition::default(),
             sound_feedback: false,
@@ -442,5 +561,65 @@ mod tests {
         assert!(json.contains("\"ui_language\":\"th\""));
         let decoded: Config = serde_json::from_str(&json).expect("config should deserialize");
         assert_eq!(decoded.ui_language, UiLanguage::Th);
+    }
+
+    #[test]
+    fn switch_sensitivity_and_layout_trigger_defaults_and_roundtrip() {
+        assert_eq!(SwitchSensitivity::default(), SwitchSensitivity::Balanced);
+        assert_eq!(LayoutSwitchTrigger::default(), LayoutSwitchTrigger::None);
+
+        let rules = SmartRulesConfig {
+            sensitivity: SwitchSensitivity::Aggressive,
+            layout_switch_trigger: LayoutSwitchTrigger::CapsLockTap,
+            ..SmartRulesConfig::default()
+        };
+        let json = serde_json::to_string(&rules).expect("rules should serialize");
+        assert!(json.contains("\"sensitivity\":\"aggressive\""));
+        assert!(json.contains("\"layout_switch_trigger\":\"caps_lock_tap\""));
+
+        let decoded: SmartRulesConfig =
+            serde_json::from_str(&json).expect("rules should deserialize");
+        assert_eq!(decoded.sensitivity, SwitchSensitivity::Aggressive);
+        assert_eq!(
+            decoded.layout_switch_trigger,
+            LayoutSwitchTrigger::CapsLockTap
+        );
+    }
+
+    #[test]
+    fn hotkey_disabled_conflicts_and_default_lookup() {
+        let mut cfg = Config::default();
+        assert_eq!(hotkey_conflicts(&cfg), [] as [(&str, &str); 0]);
+        assert_eq!(cfg.hotkey_case_cycle.vk_code, 0x55);
+        assert_eq!(cfg.hotkey_case_cycle.modifiers, 0x0002 | 0x0004);
+        assert_eq!(cfg.hotkey_case_cycle.display, "Ctrl+Shift+U");
+        assert_eq!(cfg.hotkey_command_palette.vk_code, 0x4B);
+        assert_eq!(cfg.hotkey_command_palette.modifiers, 0x0002);
+        assert_eq!(cfg.hotkey_command_palette.display, "Ctrl+K");
+
+        let disabled = HotkeyBinding::disabled();
+        assert!(!disabled.is_enabled());
+        assert_eq!(disabled.vk_code, 0);
+        assert_eq!(disabled.modifiers, 0);
+        assert_eq!(disabled.display, "Disabled");
+
+        // Disabled bindings never conflict with each other
+        cfg.hotkey_case_cycle = HotkeyBinding::disabled();
+        cfg.hotkey_command_palette = HotkeyBinding::disabled();
+        assert_eq!(hotkey_conflicts(&cfg), [] as [(&str, &str); 0]);
+
+        // Duplicate enabled bindings are reported
+        cfg.hotkey_case_cycle = cfg.hotkey_paste_fix.clone();
+        assert_eq!(hotkey_conflicts(&cfg), vec![("paste_fix", "case_cycle")]);
+
+        assert_eq!(
+            default_hotkey_for("case_cycle"),
+            Some(default_hotkey_case_cycle())
+        );
+        assert_eq!(
+            default_hotkey_for("hotkey_command_palette"),
+            Some(default_hotkey_command_palette())
+        );
+        assert_eq!(default_hotkey_for("unknown_slot"), None);
     }
 }

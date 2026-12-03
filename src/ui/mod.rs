@@ -106,6 +106,7 @@ pub enum ActiveInput {
     DictTrigger,
     DictReplacement,
     BackupPath,
+    PaletteSearch,
 }
 
 /// Quick-apply hotkey preset profiles in Settings.
@@ -124,6 +125,8 @@ pub enum HotkeyTarget {
     SwitchLayout,
     UndoLast,
     PasteFix,
+    CaseCycle,
+    CommandPalette,
 }
 
 /// Draft action selector for adding a new [`AppRule`].
@@ -187,6 +190,8 @@ pub struct TrueLangView {
     pub dict_filter: DictFilter,
     pub backup_path_input: String,
     pub confirm_reset_defaults: bool,
+    pub palette_open: bool,
+    pub palette_query: String,
     pub status_notice: Option<String>,
     pub foreground_process: Option<String>,
     pub update_status: Arc<Mutex<updater::UpdateStatus>>,
@@ -237,6 +242,8 @@ impl TrueLangView {
             dict_filter: DictFilter::All,
             backup_path_input: default_backup,
             confirm_reset_defaults: false,
+            palette_open: false,
+            palette_query: String::new(),
             status_notice: None,
             foreground_process: None,
             update_status: Arc::new(Mutex::new(updater::UpdateStatus::Idle)),
@@ -276,8 +283,12 @@ impl TrueLangView {
         if focus {
             guard.focus_window_requested = false;
         }
+        let open_palette = guard.command_palette_requested;
+        if open_palette {
+            guard.command_palette_requested = false;
+        }
         let fg_changed = guard.foreground_process != self.foreground_process;
-        if guard.dirty_ui || fg_changed {
+        if guard.dirty_ui || fg_changed || open_palette {
             if guard.dirty_ui {
                 self.config = guard.config.clone();
                 self.stats = guard.stats.clone();
@@ -288,6 +299,12 @@ impl TrueLangView {
             if fg_changed {
                 self.foreground_process
                     .clone_from(&guard.foreground_process);
+            }
+            if open_palette {
+                self.palette_open = true;
+                self.palette_query.clear();
+                self.active_input = ActiveInput::PaletteSearch;
+                self.capturing_hotkey = None;
             }
             cx.notify();
         }
@@ -362,6 +379,7 @@ impl TrueLangView {
         if let Some(platform) = &self.runtime_platform {
             platform.set_space_backspace_enabled(self.config.smart_rules.space_backspace_convert);
             platform.set_shift_backspace_enabled(self.config.smart_rules.shift_backspace_convert);
+            platform.set_layout_switch_trigger(self.config.smart_rules.layout_switch_trigger);
             let _ = platform.register_hotkeys(
                 &self.config.hotkey_last_word,
                 &self.config.hotkey_selection,
@@ -370,6 +388,10 @@ impl TrueLangView {
                 &self.config.hotkey_undo_last,
             );
             platform.set_paste_fix_hotkey(&self.config.hotkey_paste_fix);
+            platform.set_extra_hotkeys(
+                &self.config.hotkey_case_cycle,
+                &self.config.hotkey_command_palette,
+            );
         }
     }
 
@@ -520,6 +542,8 @@ impl TrueLangView {
                 .expect("shared runtime mutex poisoned")
                 .active_layout = layout;
         }
+        self.active_platform()
+            .update_tray_indicator(self.active_layout, self.engine_paused);
         self.status_notice = Some(format!(
             "{} {}",
             tr(
@@ -542,6 +566,8 @@ impl TrueLangView {
                 .expect("shared runtime mutex poisoned")
                 .engine_paused = self.engine_paused;
         }
+        self.active_platform()
+            .update_tray_indicator(self.active_layout, self.engine_paused);
         self.status_notice = Some(if self.engine_paused {
             String::from(tr(lang, "Engine paused", "หยุดการทำงานชั่วคราว"))
         } else {
@@ -877,6 +903,91 @@ impl TrueLangView {
         cx.notify();
     }
 
+    const fn hotkey_slot_name(target: HotkeyTarget) -> &'static str {
+        match target {
+            HotkeyTarget::LastWord => "last_word",
+            HotkeyTarget::Selection => "selection",
+            HotkeyTarget::TogglePause => "toggle_pause",
+            HotkeyTarget::SwitchLayout => "switch_layout",
+            HotkeyTarget::UndoLast => "undo_last",
+            HotkeyTarget::PasteFix => "paste_fix",
+            HotkeyTarget::CaseCycle => "case_cycle",
+            HotkeyTarget::CommandPalette => "command_palette",
+        }
+    }
+
+    const fn hotkey_slot_mut(&mut self, target: HotkeyTarget) -> &mut HotkeyBinding {
+        match target {
+            HotkeyTarget::LastWord => &mut self.config.hotkey_last_word,
+            HotkeyTarget::Selection => &mut self.config.hotkey_selection,
+            HotkeyTarget::TogglePause => &mut self.config.hotkey_toggle_pause,
+            HotkeyTarget::SwitchLayout => &mut self.config.hotkey_switch_layout,
+            HotkeyTarget::UndoLast => &mut self.config.hotkey_undo_last,
+            HotkeyTarget::PasteFix => &mut self.config.hotkey_paste_fix,
+            HotkeyTarget::CaseCycle => &mut self.config.hotkey_case_cycle,
+            HotkeyTarget::CommandPalette => &mut self.config.hotkey_command_palette,
+        }
+    }
+
+    /// Resets a single hotkey slot back to its default binding and persists config.
+    pub fn reset_hotkey(&mut self, target: HotkeyTarget, cx: &mut Context<Self>) {
+        if let Some(default_binding) =
+            crate::models::default_hotkey_for(Self::hotkey_slot_name(target))
+        {
+            *self.hotkey_slot_mut(target) = default_binding;
+            self.capturing_hotkey = None;
+            self.persist_config();
+            let lang = self.config.ui_language;
+            self.status_notice = Some(String::from(tr(
+                lang,
+                "Reset shortcut to default",
+                "รีเซ็ตคีย์ลัดเป็นค่าเริ่มต้นแล้ว",
+            )));
+            cx.notify();
+        }
+    }
+
+    /// Disables a single hotkey slot (`HotkeyBinding::disabled()`) and persists config.
+    pub fn clear_hotkey(&mut self, target: HotkeyTarget, cx: &mut Context<Self>) {
+        *self.hotkey_slot_mut(target) = HotkeyBinding::disabled();
+        self.capturing_hotkey = None;
+        self.persist_config();
+        let lang = self.config.ui_language;
+        self.status_notice = Some(String::from(tr(
+            lang,
+            "Cleared shortcut binding",
+            "ล้างคีย์ลัดแล้ว",
+        )));
+        cx.notify();
+    }
+
+    /// Toggles the centered Command Palette overlay.
+    pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_command_palette(cx);
+        } else {
+            self.palette_open = true;
+            self.palette_query.clear();
+            self.capturing_hotkey = None;
+            self.active_input = ActiveInput::PaletteSearch;
+            if let Some(handle) = &self.focus_handle {
+                window.focus(handle);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Closes the Command Palette overlay and clears its active search input focus.
+    pub fn close_command_palette(&mut self, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.palette_open = false;
+            if self.active_input == ActiveInput::PaletteSearch {
+                self.active_input = ActiveInput::None;
+            }
+            cx.notify();
+        }
+    }
+
     /// Exports configuration and stats to JSON at `backup_path_input`.
     pub fn export_backup_json(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.backup_path_input.trim());
@@ -928,13 +1039,14 @@ impl TrueLangView {
             ActiveInput::DictTrigger => Some(&mut self.dict_trigger_input),
             ActiveInput::DictReplacement => Some(&mut self.dict_replacement_input),
             ActiveInput::BackupPath => Some(&mut self.backup_path_input),
+            ActiveInput::PaletteSearch => Some(&mut self.palette_query),
         }
     }
 
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(target) = self.capturing_hotkey {
@@ -946,26 +1058,7 @@ impl TrueLangView {
             }
             if !matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
                 let binding = format_keystroke_binding(&event.keystroke);
-                match target {
-                    HotkeyTarget::LastWord => {
-                        self.config.hotkey_last_word = binding;
-                    }
-                    HotkeyTarget::Selection => {
-                        self.config.hotkey_selection = binding;
-                    }
-                    HotkeyTarget::TogglePause => {
-                        self.config.hotkey_toggle_pause = binding;
-                    }
-                    HotkeyTarget::SwitchLayout => {
-                        self.config.hotkey_switch_layout = binding;
-                    }
-                    HotkeyTarget::UndoLast => {
-                        self.config.hotkey_undo_last = binding;
-                    }
-                    HotkeyTarget::PasteFix => {
-                        self.config.hotkey_paste_fix = binding;
-                    }
-                }
+                *self.hotkey_slot_mut(target) = binding;
                 self.persist_config();
                 self.capturing_hotkey = None;
                 self.status_notice = Some(String::from("Updated hotkey binding"));
@@ -974,11 +1067,24 @@ impl TrueLangView {
             return;
         }
 
-        if self.active_input == ActiveInput::None {
+        let ks = &event.keystroke;
+        if (ks.modifiers.control || ks.modifiers.platform)
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && ks.key.eq_ignore_ascii_case("k")
+        {
+            self.toggle_command_palette(window, cx);
             return;
         }
 
-        let ks = &event.keystroke;
+        if self.palette_open && ks.key == "escape" {
+            self.close_command_palette(cx);
+            return;
+        }
+
+        if self.active_input == ActiveInput::None {
+            return;
+        }
         if ks.key == "escape" {
             self.active_input = ActiveInput::None;
             cx.notify();
@@ -1021,7 +1127,10 @@ impl TrueLangView {
                 ActiveInput::DictTrigger | ActiveInput::DictReplacement => {
                     self.add_dictionary_entry(cx);
                 }
-                ActiveInput::None | ActiveInput::DictSearch | ActiveInput::BackupPath => {}
+                ActiveInput::None
+                | ActiveInput::DictSearch
+                | ActiveInput::BackupPath
+                | ActiveInput::PaletteSearch => {}
             }
             return;
         }
@@ -1298,6 +1407,7 @@ impl Render for TrueLangView {
         let t = self.tokens();
 
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1309,9 +1419,16 @@ impl Render for TrueLangView {
             root = root.track_focus(handle);
         }
 
-        root.child(self.render_titlebar(t, cx))
+        root = root
+            .child(self.render_titlebar(t, cx))
             .child(self.render_pill_tab_bar(t, cx))
-            .child(self.render_main(t, cx))
+            .child(self.render_main(t, cx));
+
+        if self.palette_open {
+            root = root.child(pages::palette::render(self, t, cx));
+        }
+
+        root
     }
 }
 
