@@ -14,18 +14,19 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ActivateKeyboardLayout, GetKeyboardLayout, KLF_ACTIVATE, KLF_SETFORPROCESS, LoadKeyboardLayoutW,
+    ActivateKeyboardLayout, GetKeyboardLayout, KLF_ACTIVATE, KLF_SETFORPROCESS,
+    LoadKeyboardLayoutW, ReleaseCapture,
 };
 use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateIconFromResourceEx, EnumWindows, GW_OWNER, GetClassNameW,
     GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindow,
-    IsWindowVisible, LR_DEFAULTCOLOR, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW,
+    HICON, HTCAPTION, HWND_TOP, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, IsIconic,
+    IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW,
     MESSAGEBOX_STYLE, PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
     SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_INPUTLANGCHANGEREQUEST,
-    WM_SETICON,
+    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    WM_INPUTLANGCHANGEREQUEST, WM_NCLBUTTONDOWN, WM_SETICON,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -324,6 +325,28 @@ pub fn hide_app_window() -> Result<()> {
     // SAFETY: `hwnd` was validated by `find_app_window`.
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     Ok(())
+}
+
+/// Initiates a native Win32 drag-move on the main `TrueLang` window.
+///
+/// `gpui 0.2.2`'s Windows backend leaves `PlatformWindow::start_window_move` as a no-op
+/// and only checks `WindowControlArea::Drag` against cached `mouse_hit_test` results during
+/// `WM_NCHITTEST`, so dragging the custom titlebar requires an explicit `HTCAPTION` fallback.
+pub fn start_window_move() {
+    let Some(hwnd) = find_app_window() else {
+        return;
+    };
+    // SAFETY: `hwnd` was validated by `find_app_window`; releasing mouse capture and
+    // posting `WM_NCLBUTTONDOWN` with `HTCAPTION` hands window movement to Windows.
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(HTCAPTION as usize)),
+            Some(LPARAM(0)),
+        );
+    }
 }
 
 /// Resource ID of the primary embedded application icon (`assets/truelang.ico`).

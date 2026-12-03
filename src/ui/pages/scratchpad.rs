@@ -129,9 +129,10 @@ fn render_samples_bar(
         .border_t_1()
         .border_color(rgb(t.border_hairline))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(2.0))
+        .gap(px(4.0))
         .child(
             div()
                 .flex()
@@ -166,6 +167,27 @@ fn render_samples_bar(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
+                .child(action_button(
+                    "scratchpad-fix-thai",
+                    tr(lang, "Fix Thai", "แก้คำไทย"),
+                    false,
+                    t,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let fixed =
+                            crate::engine::normalize_thai_typography(&this.scratchpad_input);
+                        this.set_scratchpad_text(fixed, cx);
+                    }),
+                ))
+                .child(action_button(
+                    "scratchpad-digits",
+                    "1↔๑",
+                    false,
+                    t,
+                    cx.listener(|this, _ev, _win, cx| {
+                        let toggled = crate::engine::toggle_thai_digits(&this.scratchpad_input);
+                        this.set_scratchpad_text(toggled, cx);
+                    }),
+                ))
                 .child(action_button(
                     "scratchpad-case",
                     tr(lang, "Case", "ตัวพิมพ์"),

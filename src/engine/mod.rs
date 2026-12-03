@@ -342,6 +342,147 @@ fn capitalize_first_ascii(word: &str) -> Option<String> {
     Some(result)
 }
 
+/// Normalizes common Thai typography issues:
+/// - Collapses doubled Sara E (`เเ`) into Sara Ae (`แ`).
+/// - Deduplicates consecutive identical Thai tone/diacritic marks.
+#[must_use]
+pub fn normalize_thai_typography(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut prev_mark: Option<char> = None;
+
+    while let Some(ch) = chars.next() {
+        if ch == '\u{0E40}' && chars.peek() == Some(&'\u{0E40}') {
+            chars.next();
+            result.push('\u{0E41}');
+            prev_mark = None;
+            continue;
+        }
+
+        let is_dedup_mark = matches!(
+            ch,
+            '่' | '้' | '๊' | '๋' | '์' | 'ั' | 'ิ' | 'ี' | 'ึ' | 'ื' | 'ุ' | 'ู'
+        );
+        if is_dedup_mark {
+            if prev_mark == Some(ch) {
+                continue;
+            }
+            prev_mark = Some(ch);
+        } else {
+            prev_mark = None;
+        }
+
+        result.push(ch);
+    }
+
+    result
+}
+
+/// Toggles digits between Thai (`๐..๙`) and ASCII (`0..9`).
+///
+/// Converts Thai digits to ASCII if any Thai digits are present; otherwise converts ASCII digits to Thai.
+#[must_use]
+pub fn toggle_thai_digits(text: &str) -> String {
+    let has_thai_digit = text.chars().any(|ch| matches!(ch, '๐'..='๙'));
+
+    text.chars()
+        .map(|ch| {
+            if has_thai_digit {
+                if ('๐'..='๙').contains(&ch) {
+                    let offset = (ch as u32) - ('๐' as u32);
+                    char::from_u32(('0' as u32) + offset).unwrap_or(ch)
+                } else {
+                    ch
+                }
+            } else if ch.is_ascii_digit() {
+                let offset = (ch as u32) - ('0' as u32);
+                char::from_u32(('๐' as u32) + offset).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Expands dynamic snippet variables (`{date}`, `{time}`, `{datetime}`, `{clipboard}`).
+#[must_use]
+pub fn expand_snippet_variables(template: &str, clipboard: Option<&str>) -> String {
+    let now = chrono::Local::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let time = now.format("%H:%M").to_string();
+    let datetime = now.format("%Y-%m-%d %H:%M").to_string();
+
+    template
+        .replace("{datetime}", &datetime)
+        .replace("{date}", &date)
+        .replace("{time}", &time)
+        .replace("{clipboard}", clipboard.unwrap_or(""))
+}
+
+/// Returns `true` when the active process or window title indicates a sensitive context
+/// (password managers, UAC consent, or private browsing / credential prompts).
+#[must_use]
+pub fn is_sensitive_context(process_name: &str, window_title: &str) -> bool {
+    const SENSITIVE_PROCESSES: [&str; 8] = [
+        "1password",
+        "bitwarden",
+        "keepass",
+        "keepassxc",
+        "lastpass",
+        "dashlane",
+        "enpass",
+        "consent.exe",
+    ];
+    const SENSITIVE_TITLES: [&str; 6] = [
+        "password",
+        "passphrase",
+        "inprivate",
+        "incognito",
+        "private browsing",
+        "enter pin",
+    ];
+
+    let proc_lower = process_name.to_ascii_lowercase();
+    if SENSITIVE_PROCESSES
+        .iter()
+        .any(|needle| proc_lower.contains(needle))
+    {
+        return true;
+    }
+
+    let title_lower = window_title.to_ascii_lowercase();
+    SENSITIVE_TITLES
+        .iter()
+        .any(|needle| title_lower.contains(needle))
+}
+
+/// Returns starter per-application layout and exclusion rules.
+#[must_use]
+pub fn recommended_app_rules() -> Vec<crate::models::AppRule> {
+    let entries = [
+        ("Code.exe", AppAction::ForceLayout(LayoutId::EnUs)),
+        (
+            "WindowsTerminal.exe",
+            AppAction::ForceLayout(LayoutId::EnUs),
+        ),
+        ("powershell.exe", AppAction::ForceLayout(LayoutId::EnUs)),
+        ("LINE.exe", AppAction::AutoSwitch(true)),
+        ("WINWORD.EXE", AppAction::AutoSwitch(true)),
+        ("KeePassXC.exe", AppAction::Exclude),
+        ("Bitwarden.exe", AppAction::Exclude),
+        ("1Password.exe", AppAction::Exclude),
+    ];
+
+    entries
+        .into_iter()
+        .map(|(process_name, action)| crate::models::AppRule {
+            process_name: String::from(process_name),
+            action,
+            enabled: true,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1021,5 +1162,116 @@ mod tests {
         assert_eq!(cycle_text_case("สวัสดี Hello"), "สวัสดี hello");
         assert_eq!(cycle_text_case("สวัสดี"), "สวัสดี");
         assert_eq!(cycle_text_case("123!"), "123!");
+    }
+
+    #[test]
+    fn normalize_thai_typography_collapses_sara_e_and_deduplicates_marks() {
+        assert_eq!(normalize_thai_typography("เเบบ"), "แบบ");
+        assert_eq!(normalize_thai_typography("เเเบบ"), "แเบบ");
+        assert_eq!(normalize_thai_typography("เเเเ"), "แแ");
+        assert_eq!(normalize_thai_typography("กก่่"), "กก่");
+        assert_eq!(normalize_thai_typography("กก้้้"), "กก้");
+        assert_eq!(normalize_thai_typography("ปิิ"), "ปิ");
+        assert_eq!(normalize_thai_typography("กิ่"), "กิ่");
+        assert_eq!(normalize_thai_typography("เเบบทดสอบ่่ีี๊๊๋๋์์ััึึืืุุูู"), "แบบทดสอบ่ี๊๋์ัึืุู");
+        assert_eq!(normalize_thai_typography("hello world"), "hello world");
+        assert_eq!(normalize_thai_typography(""), "");
+    }
+
+    #[test]
+    fn toggle_thai_digits_converts_both_directions() {
+        assert_eq!(toggle_thai_digits("0123456789"), "๐๑๒๓๔๕๖๗๘๙");
+        assert_eq!(toggle_thai_digits("๐๑๒๓๔๕๖๗๘๙"), "0123456789");
+        assert_eq!(toggle_thai_digits("ปี 2569"), "ปี ๒๕๖๙");
+        assert_eq!(toggle_thai_digits("ปี ๒๕๖๙"), "ปี 2569");
+        assert_eq!(toggle_thai_digits("ผสม ๒569"), "ผสม 2569");
+        assert_eq!(toggle_thai_digits("abc"), "abc");
+    }
+
+    #[test]
+    fn expand_snippet_variables_replaces_datetime_and_clipboard() {
+        let now = chrono::Local::now();
+        let expected_date = now.format("%Y-%m-%d").to_string();
+        let expected_time = now.format("%H:%M").to_string();
+        let expected_datetime = now.format("%Y-%m-%d %H:%M").to_string();
+
+        let expanded = expand_snippet_variables(
+            "D={date} T={time} DT={datetime} CB={clipboard}",
+            Some("https://example.com"),
+        );
+        assert_eq!(
+            expanded,
+            format!(
+                "D={expected_date} T={expected_time} DT={expected_datetime} CB=https://example.com"
+            )
+        );
+        assert_eq!(expand_snippet_variables("CB=[{clipboard}]", None), "CB=[]");
+        assert_eq!(
+            expand_snippet_variables("{clipboard}", Some("{date}")),
+            "{date}"
+        );
+    }
+
+    #[test]
+    fn is_sensitive_context_detects_password_managers_and_titles() {
+        assert!(is_sensitive_context("1Password.exe", "Vault"));
+        assert!(is_sensitive_context("Bitwarden.exe", ""));
+        assert!(is_sensitive_context("KeePassXC.exe", "Database"));
+        assert!(is_sensitive_context("keepass.exe", "Main"));
+        assert!(is_sensitive_context("LastPass.exe", ""));
+        assert!(is_sensitive_context("Dashlane.exe", ""));
+        assert!(is_sensitive_context("Enpass.exe", ""));
+        assert!(is_sensitive_context("consent.exe", "User Account Control"));
+
+        assert!(is_sensitive_context("chrome.exe", "Enter Password - Login"));
+        assert!(is_sensitive_context("app.exe", "Unlock Passphrase"));
+        assert!(is_sensitive_context("msedge.exe", "New InPrivate window"));
+        assert!(is_sensitive_context(
+            "chrome.exe",
+            "Google Chrome Incognito"
+        ));
+        assert!(is_sensitive_context("firefox.exe", "Private Browsing"));
+        assert!(is_sensitive_context(
+            "mstsc.exe",
+            "Windows Security - Enter PIN"
+        ));
+
+        assert!(!is_sensitive_context("Code.exe", "mod.rs - RightLang"));
+        assert!(!is_sensitive_context("notepad.exe", "Untitled - Notepad"));
+    }
+
+    #[test]
+    fn recommended_app_rules_returns_expected_starter_profiles() {
+        let rules = recommended_app_rules();
+        assert_eq!(rules.len(), 8);
+        assert!(rules.iter().all(|rule| rule.enabled));
+
+        let find_action = |proc_name: &str| {
+            rules
+                .iter()
+                .find(|r| r.process_name == proc_name)
+                .map(|r| r.action)
+        };
+
+        assert_eq!(
+            find_action("Code.exe"),
+            Some(AppAction::ForceLayout(LayoutId::EnUs))
+        );
+        assert_eq!(
+            find_action("WindowsTerminal.exe"),
+            Some(AppAction::ForceLayout(LayoutId::EnUs))
+        );
+        assert_eq!(
+            find_action("powershell.exe"),
+            Some(AppAction::ForceLayout(LayoutId::EnUs))
+        );
+        assert_eq!(find_action("LINE.exe"), Some(AppAction::AutoSwitch(true)));
+        assert_eq!(
+            find_action("WINWORD.EXE"),
+            Some(AppAction::AutoSwitch(true))
+        );
+        assert_eq!(find_action("KeePassXC.exe"), Some(AppAction::Exclude));
+        assert_eq!(find_action("Bitwarden.exe"), Some(AppAction::Exclude));
+        assert_eq!(find_action("1Password.exe"), Some(AppAction::Exclude));
     }
 }

@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use crate::engine::{LayoutEngine, SwitchDecision, TrueLangEngine};
+use crate::engine::{
+    LayoutEngine, SwitchDecision, TrueLangEngine, expand_snippet_variables, is_sensitive_context,
+};
 use crate::models::{
     AppAction, Config, CorrectionEvent, CorrectionSource, DictionaryEntry, DictionaryKind,
     LayoutId, Stats,
@@ -153,6 +155,8 @@ struct LoopContext {
     word_buf: String,
     last_word_before_space: Option<String>,
     last_process: Option<String>,
+    last_window_title: Option<String>,
+    sensitive_context: bool,
     last_fg_check: Option<Instant>,
     cached_layout: Option<LayoutId>,
     last_layout_check: Option<Instant>,
@@ -322,16 +326,32 @@ fn sync_foreground_process(
     platform: &dyn PlatformAdapter,
     ctx: &mut LoopContext,
 ) {
-    let current_proc = platform.foreground_window().map(|fg| fg.process_name);
-    if current_proc == ctx.last_process {
+    let fg = platform.foreground_window();
+    let sensitive = fg
+        .as_ref()
+        .is_some_and(|w| is_sensitive_context(&w.process_name, &w.title));
+    let (current_proc, current_title) = match fg {
+        Some(w) => (Some(w.process_name), Some(w.title)),
+        None => (None, None),
+    };
+    ctx.sensitive_context = sensitive;
+    if current_proc == ctx.last_process && current_title == ctx.last_window_title {
         return;
     }
 
+    let proc_changed = current_proc != ctx.last_process;
     ctx.last_process.clone_from(&current_proc);
-    ctx.word_buf.clear();
-    ctx.last_word_before_space = None;
-    ctx.after_sentence_end = false;
-    ctx.last_layout_check = None;
+    ctx.last_window_title = current_title;
+    if proc_changed || sensitive {
+        ctx.word_buf.clear();
+        ctx.last_word_before_space = None;
+        ctx.after_sentence_end = false;
+        ctx.last_layout_check = None;
+    }
+
+    if !proc_changed {
+        return;
+    }
 
     let switch_info = {
         let mut guard = shared
@@ -339,7 +359,8 @@ fn sync_foreground_process(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.foreground_process.clone_from(&current_proc);
 
-        if let Some(proc_name) = current_proc.as_deref()
+        if !sensitive
+            && let Some(proc_name) = current_proc.as_deref()
             && let Some(rule) = guard
                 .config
                 .app_rules
@@ -571,8 +592,10 @@ fn handle_key_down(
     const VK_RIGHT: u32 = 0x27;
     const VK_DOWN: u32 = 0x28;
 
-    // Never intercept typing inside TrueLang's own UI (Scratchpad, Search, Settings).
-    if active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("truelang.exe")) {
+    // Never intercept typing inside TrueLang's own UI or sensitive password/private contexts.
+    if ctx.sensitive_context
+        || active_proc.is_some_and(|proc_name| proc_name.eq_ignore_ascii_case("truelang.exe"))
+    {
         ctx.word_buf.clear();
         ctx.last_word_before_space = None;
         return;
@@ -627,6 +650,7 @@ fn handle_key_down(
                     current,
                     None,
                     active_proc,
+                    ctx.sensitive_context,
                     CorrectionSource::AutoSwitch,
                     shared,
                     platform,
@@ -682,6 +706,7 @@ fn handle_word_boundary(
                 current,
                 Some(c),
                 active_proc,
+                ctx.sensitive_context,
                 CorrectionSource::AutoSwitch,
                 shared,
                 platform,
@@ -816,24 +841,26 @@ fn convert_word_by_shortcut(
             platform.update_tray_indicator(target, false);
         }
         update_cached_layout(ctx, target);
-        let event_id = record_event(
-            shared,
-            storage,
-            ctx.stats_tx.as_ref(),
-            CorrectionSource::HotkeyLastWord,
-            from,
-            target,
-            word.to_string(),
-            replacement.clone(),
-            active_proc,
-        );
-        ctx.last_auto_correction = Some(LastAutoCorrection {
-            id: event_id,
-            original: word.to_string(),
-            converted: replacement.clone(),
-            from_layout: from,
-            trailing_boundary: None,
-        });
+        if !ctx.sensitive_context {
+            let event_id = record_event(
+                shared,
+                storage,
+                ctx.stats_tx.as_ref(),
+                CorrectionSource::HotkeyLastWord,
+                from,
+                target,
+                word.to_string(),
+                replacement.clone(),
+                active_proc,
+            );
+            ctx.last_auto_correction = Some(LastAutoCorrection {
+                id: event_id,
+                original: word.to_string(),
+                converted: replacement.clone(),
+                from_layout: from,
+                trailing_boundary: None,
+            });
+        }
         let (show_hud, hud_position, play_sound) = {
             let guard = shared.lock().expect("shared runtime mutex poisoned");
             (
@@ -954,6 +981,7 @@ fn handle_hotkey(
                 from,
                 None,
                 active_proc,
+                ctx.sensitive_context,
                 CorrectionSource::HotkeyLastWord,
                 shared,
                 platform,
@@ -970,6 +998,7 @@ fn handle_hotkey(
             config,
             active_layout,
             active_proc,
+            ctx.sensitive_context,
             shared,
             platform,
             storage,
@@ -983,6 +1012,7 @@ fn handle_hotkey(
             config,
             active_layout,
             active_proc,
+            ctx.sensitive_context,
             shared,
             platform,
             storage,
@@ -1027,6 +1057,7 @@ fn handle_paste_fix_hotkey(
     config: &Config,
     active_layout: LayoutId,
     active_proc: Option<&str>,
+    sensitive_context: bool,
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
@@ -1058,17 +1089,19 @@ fn handle_paste_fix_hotkey(
     if let Ok(Some((original, converted, target_layout))) = result
         && !original.is_empty()
     {
-        record_event(
-            shared,
-            storage,
-            stats_tx,
-            CorrectionSource::HotkeySelection,
-            from_layout,
-            target_layout,
-            original,
-            converted,
-            active_proc,
-        );
+        if !sensitive_context {
+            record_event(
+                shared,
+                storage,
+                stats_tx,
+                CorrectionSource::HotkeySelection,
+                from_layout,
+                target_layout,
+                original,
+                converted,
+                active_proc,
+            );
+        }
         if config.show_floating_hud {
             platform.show_hud_at(
                 &format!(
@@ -1091,6 +1124,7 @@ fn handle_selection_hotkey(
     config: &Config,
     active_layout: LayoutId,
     active_proc: Option<&str>,
+    sensitive_context: bool,
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
     storage: &dyn StorageBackend,
@@ -1128,17 +1162,19 @@ fn handle_selection_hotkey(
         } else {
             LayoutId::EnUs
         };
-        record_event(
-            shared,
-            storage,
-            stats_tx,
-            CorrectionSource::HotkeySelection,
-            from,
-            target_layout,
-            captured_original,
-            converted,
-            active_proc,
-        );
+        if !sensitive_context {
+            record_event(
+                shared,
+                storage,
+                stats_tx,
+                CorrectionSource::HotkeySelection,
+                from,
+                target_layout,
+                captured_original,
+                converted,
+                active_proc,
+            );
+        }
         if config.show_floating_hud {
             platform.show_hud_at(
                 &format!("{} -> {}", from.short_code(), target_layout.short_code()),
@@ -1225,6 +1261,7 @@ fn apply_switch_decision(
     from_layout: LayoutId,
     trailing_boundary: Option<char>,
     active_proc: Option<&str>,
+    sensitive_context: bool,
     source: CorrectionSource,
     shared: &Arc<Mutex<SharedRuntimeState>>,
     platform: &dyn PlatformAdapter,
@@ -1249,25 +1286,27 @@ fn apply_switch_decision(
                     let _ = platform.switch_layout(*target_layout);
                     platform.update_tray_indicator(*target_layout, false);
                 }
-                let event_id = record_event(
-                    shared,
-                    storage,
-                    stats_tx,
-                    source,
-                    from_layout,
-                    *target_layout,
-                    original.to_owned(),
-                    replacement.clone(),
-                    active_proc,
-                );
-                if source == CorrectionSource::AutoSwitch {
-                    *last_auto_correction = Some(LastAutoCorrection {
-                        id: event_id,
-                        original: original.to_owned(),
-                        converted: replacement.clone(),
+                if !sensitive_context {
+                    let event_id = record_event(
+                        shared,
+                        storage,
+                        stats_tx,
+                        source,
                         from_layout,
-                        trailing_boundary,
-                    });
+                        *target_layout,
+                        original.to_owned(),
+                        replacement.clone(),
+                        active_proc,
+                    );
+                    if source == CorrectionSource::AutoSwitch {
+                        *last_auto_correction = Some(LastAutoCorrection {
+                            id: event_id,
+                            original: original.to_owned(),
+                            converted: replacement.clone(),
+                            from_layout,
+                            trailing_boundary,
+                        });
+                    }
                 }
                 let (show_hud, hud_position, play_sound) = {
                     let guard = shared.lock().expect("shared runtime mutex poisoned");
@@ -1294,44 +1333,137 @@ fn apply_switch_decision(
             }
         }
         SwitchDecision::ExpandSnippet { replacement } => {
-            let backspaces = original.chars().count() + extra_backspaces;
-            let text_to_type = match trailing_boundary {
-                Some(boundary) => format!("{replacement}{boundary}"),
-                None => replacement.clone(),
-            };
-            if platform.replace_text(backspaces, &text_to_type).is_ok() {
-                let _ = record_event(
-                    shared,
-                    storage,
-                    stats_tx,
-                    source,
-                    from_layout,
-                    from_layout,
-                    original.to_owned(),
-                    replacement.clone(),
-                    active_proc,
-                );
-                let (show_hud, hud_position, play_sound) = {
-                    let guard = shared.lock().expect("shared runtime mutex poisoned");
-                    (
-                        guard.config.show_floating_hud,
-                        guard.config.hud_position,
-                        guard.config.sound_feedback,
-                    )
-                };
-                if show_hud {
-                    platform.show_hud_at(
-                        "Snippet expanded",
-                        &format!("{original} -> {replacement}"),
-                        hud_position,
-                    );
-                }
-                if play_sound {
-                    platform.play_feedback_sound();
-                }
-            }
+            apply_expand_snippet(
+                replacement,
+                original,
+                from_layout,
+                trailing_boundary,
+                extra_backspaces,
+                active_proc,
+                sensitive_context,
+                source,
+                shared,
+                platform,
+                storage,
+                stats_tx,
+            );
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_expand_snippet(
+    replacement: &str,
+    original: &str,
+    from_layout: LayoutId,
+    trailing_boundary: Option<char>,
+    extra_backspaces: usize,
+    active_proc: Option<&str>,
+    sensitive_context: bool,
+    source: CorrectionSource,
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    platform: &dyn PlatformAdapter,
+    storage: &dyn StorageBackend,
+    stats_tx: Option<&mpsc::Sender<Stats>>,
+) {
+    let clipboard = if replacement.contains("{clipboard}") {
+        read_clipboard_text_for_snippet()
+    } else {
+        None
+    };
+    let expanded = expand_snippet_variables(replacement, clipboard.as_deref());
+    let backspaces = original.chars().count() + extra_backspaces;
+    let text_to_type = match trailing_boundary {
+        Some(boundary) => format!("{expanded}{boundary}"),
+        None => expanded.clone(),
+    };
+    if platform.replace_text(backspaces, &text_to_type).is_ok() {
+        if !sensitive_context {
+            let _ = record_event(
+                shared,
+                storage,
+                stats_tx,
+                source,
+                from_layout,
+                from_layout,
+                original.to_owned(),
+                expanded.clone(),
+                active_proc,
+            );
+        }
+        let (show_hud, hud_position, play_sound) = {
+            let guard = shared.lock().expect("shared runtime mutex poisoned");
+            (
+                guard.config.show_floating_hud,
+                guard.config.hud_position,
+                guard.config.sound_feedback,
+            )
+        };
+        if show_hud {
+            platform.show_hud_at(
+                "Snippet expanded",
+                &format!("{original} -> {expanded}"),
+                hud_position,
+            );
+        }
+        if play_sound {
+            platform.play_feedback_sound();
+        }
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+fn read_clipboard_text_for_snippet() -> Option<String> {
+    use core::ffi::c_void;
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(hmem: *mut c_void) -> i32;
+        fn GlobalSize(hmem: *mut c_void) -> usize;
+    }
+
+    // SAFETY: Standard Win32 clipboard read guarded by OpenClipboard/CloseClipboard.
+    unsafe {
+        if OpenClipboard(core::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            let _ = CloseClipboard();
+            return None;
+        }
+        let max_u16s = GlobalSize(handle) / core::mem::size_of::<u16>();
+        if max_u16s == 0 {
+            let _ = CloseClipboard();
+            return None;
+        }
+        let ptr = GlobalLock(handle);
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return None;
+        }
+        let slice = core::slice::from_raw_parts(ptr.cast::<u16>(), max_u16s);
+        let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        let text = (nul_pos > 0).then(|| String::from_utf16_lossy(&slice[..nul_pos]));
+        let _ = GlobalUnlock(handle);
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+#[cfg(not(all(windows, not(test))))]
+const fn read_clipboard_text_for_snippet() -> Option<String> {
+    None
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -124,15 +124,30 @@ fn render_add_rule_panel(
                     ),
                     t,
                 ))
-                .child(action_button(
-                    "rules-capture-fg",
-                    tr(lang, "Capture app", "จับหน้าต่างปัจจุบัน"),
-                    false,
-                    t,
-                    cx.listener(|this, _ev, _win, cx| {
-                        this.capture_foreground_app(cx);
-                    }),
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(action_button(
+                            "rules-add-recommended",
+                            tr(lang, "Add Recommended", "เพิ่มแอปแนะนำ"),
+                            false,
+                            t,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.add_recommended_app_rules(cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "rules-capture-fg",
+                            tr(lang, "Capture app", "จับหน้าต่างปัจจุบัน"),
+                            false,
+                            t,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.capture_foreground_app(cx);
+                            }),
+                        )),
+                ),
         )
         .child(text_input_box(
             "rule-process-input",

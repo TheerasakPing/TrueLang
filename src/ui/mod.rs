@@ -14,7 +14,7 @@ use std::time::Duration;
 use chrono::Utc;
 use gpui::{
     AnyElement, App, AppContext, Application, Bounds, ClipboardItem, Context, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Timer, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowDecorations, WindowOptions, div, px, rgb, size,
 };
@@ -701,6 +701,40 @@ impl TrueLangView {
         cx.notify();
     }
 
+    /// Merges starter recommended app rules without duplicating existing process names.
+    pub fn add_recommended_app_rules(&mut self, cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for rule in crate::engine::recommended_app_rules() {
+            let exists = self.config.app_rules.iter().any(|existing| {
+                existing
+                    .process_name
+                    .eq_ignore_ascii_case(&rule.process_name)
+            });
+            if !exists {
+                self.config.app_rules.push(rule);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.persist_config();
+            self.status_notice = Some(format!(
+                "{} ({added})",
+                tr(
+                    self.config.ui_language,
+                    "Added recommended app rules",
+                    "เพิ่มกฎแอปแนะนำแล้ว",
+                )
+            ));
+        } else {
+            self.status_notice = Some(String::from(tr(
+                self.config.ui_language,
+                "All recommended app rules already exist",
+                "มีกฎแอปแนะนำครบแล้ว",
+            )));
+        }
+        cx.notify();
+    }
+
     /// Toggles an existing app rule at `index`.
     pub fn toggle_app_rule(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(rule) = self.config.app_rules.get_mut(index) {
@@ -1162,6 +1196,10 @@ impl TrueLangView {
             .h_full()
             .px(px(10.0))
             .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |_ev, window, _cx| {
+                window.start_window_move();
+                crate::platform::window::start_window_move();
+            })
             .flex()
             .items_center()
             .gap(px(6.0))

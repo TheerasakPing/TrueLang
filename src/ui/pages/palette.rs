@@ -5,7 +5,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
-use crate::engine::{LayoutEngine, cycle_text_case};
+use crate::engine::{
+    LayoutEngine, cycle_text_case, expand_snippet_variables, normalize_thai_typography,
+    toggle_thai_digits,
+};
 use crate::models::{DictionaryKind, LayoutId, UiLanguage};
 use crate::ui::components::{StatusTone, keycap, section_header, status_badge, text_input_box};
 use crate::ui::i18n::t as tr;
@@ -17,6 +20,8 @@ enum PaletteAction {
     ToggleAutoSwitch,
     SwitchLayout,
     CycleCase,
+    FixThai,
+    ToggleThaiDigits,
     CheckUpdates,
     HideToTray,
     JumpTab(NavTab),
@@ -31,7 +36,7 @@ struct ActionDef {
     action: PaletteAction,
 }
 
-const ACTIONS: [ActionDef; 10] = [
+const ACTIONS: [ActionDef; 12] = [
     ActionDef {
         id: "pal-act-autoswitch",
         en: "Toggle Auto-Switch",
@@ -55,6 +60,22 @@ const ACTIONS: [ActionDef; 10] = [
         hint_en: "Clipboard / Scratchpad",
         hint_th: "คลิปบอร์ด / กระดานทดลอง",
         action: PaletteAction::CycleCase,
+    },
+    ActionDef {
+        id: "pal-act-fix-thai",
+        en: "Fix Thai",
+        th: "แก้คำไทย",
+        hint_en: "Typography",
+        hint_th: "จัดรูปสระ-วรรณยุกต์",
+        action: PaletteAction::FixThai,
+    },
+    ActionDef {
+        id: "pal-act-digits",
+        en: "1↔๑ Digits",
+        th: "1↔๑ ตัวเลข",
+        hint_en: "Thai <-> Arabic",
+        hint_th: "ไทย <-> อารบิก",
+        action: PaletteAction::ToggleThaiDigits,
     },
     ActionDef {
         id: "pal-act-updates",
@@ -351,7 +372,9 @@ fn render_snippets_section(
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(t.bg_hover())))
                 .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    this.copy_to_clipboard(copy_text.clone(), copied_notice, cx);
+                    let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+                    let expanded = expand_snippet_variables(&copy_text, clipboard.as_deref());
+                    this.copy_to_clipboard(expanded, copied_notice, cx);
                     this.close_command_palette(cx);
                 }))
                 .flex()
@@ -478,34 +501,47 @@ fn execute_palette_action(
             view.switch_active_layout(next, cx);
         }
         PaletteAction::CycleCase => {
-            if !view.scratchpad_input.trim().is_empty() {
-                let cycled = cycle_text_case(&view.scratchpad_input);
-                view.set_scratchpad_text(cycled.clone(), cx);
-                view.copy_to_clipboard(
-                    cycled,
-                    tr(lang, "Cycled case & copied", "สลับตัวพิมพ์และคัดลอกแล้ว"),
-                    cx,
-                );
-            } else if let Some(item) = cx.read_from_clipboard()
-                && let Some(text) = item.text()
-            {
-                let cycled = cycle_text_case(&text);
-                view.copy_to_clipboard(
-                    cycled,
-                    tr(
-                        lang,
-                        "Cycled clipboard text case",
-                        "สลับตัวพิมพ์ข้อความในคลิปบอร์ดแล้ว",
-                    ),
-                    cx,
-                );
-            } else {
-                view.status_notice = Some(String::from(tr(
+            transform_scratchpad_or_clipboard(
+                view,
+                cx,
+                cycle_text_case,
+                tr(lang, "Cycled case & copied", "สลับตัวพิมพ์และคัดลอกแล้ว"),
+                tr(
                     lang,
-                    "Clipboard is empty",
-                    "คลิปบอร์ดว่างเปล่า",
-                )));
-            }
+                    "Cycled clipboard text case",
+                    "สลับตัวพิมพ์ข้อความในคลิปบอร์ดแล้ว",
+                ),
+            );
+        }
+        PaletteAction::FixThai => {
+            transform_scratchpad_or_clipboard(
+                view,
+                cx,
+                normalize_thai_typography,
+                tr(lang, "Fixed Thai & copied", "แก้คำไทยและคัดลอกแล้ว"),
+                tr(
+                    lang,
+                    "Fixed Thai typography in clipboard",
+                    "แก้คำไทยในคลิปบอร์ดแล้ว",
+                ),
+            );
+        }
+        PaletteAction::ToggleThaiDigits => {
+            transform_scratchpad_or_clipboard(
+                view,
+                cx,
+                toggle_thai_digits,
+                tr(
+                    lang,
+                    "Toggled digits & copied",
+                    "สลับตัวเลขไทย-อารบิกและคัดลอกแล้ว",
+                ),
+                tr(
+                    lang,
+                    "Toggled digits in clipboard",
+                    "สลับตัวเลขไทย-อารบิกในคลิปบอร์ดแล้ว",
+                ),
+            );
         }
         PaletteAction::CheckUpdates => {
             view.check_for_updates(cx);
@@ -522,6 +558,32 @@ fn execute_palette_action(
     }
     view.close_command_palette(cx);
     cx.notify();
+}
+
+fn transform_scratchpad_or_clipboard(
+    view: &mut TrueLangView,
+    cx: &mut Context<TrueLangView>,
+    transform: fn(&str) -> String,
+    scratchpad_notice: &str,
+    clipboard_notice: &str,
+) {
+    let lang = view.config.ui_language;
+    if !view.scratchpad_input.trim().is_empty() {
+        let updated = transform(&view.scratchpad_input);
+        view.set_scratchpad_text(updated.clone(), cx);
+        view.copy_to_clipboard(updated, scratchpad_notice, cx);
+    } else if let Some(item) = cx.read_from_clipboard()
+        && let Some(text) = item.text()
+    {
+        let updated = transform(&text);
+        view.copy_to_clipboard(updated, clipboard_notice, cx);
+    } else {
+        view.status_notice = Some(String::from(tr(
+            lang,
+            "Clipboard is empty",
+            "คลิปบอร์ดว่างเปล่า",
+        )));
+    }
 }
 
 fn render_palette_footer(lang: UiLanguage, t: ThemeTokens) -> AnyElement {
