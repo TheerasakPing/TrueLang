@@ -1227,6 +1227,8 @@ impl TrueLangView {
             )
             .child(
                 div()
+                    .min_w(px(0.0))
+                    .max_w(px(130.0))
                     .text_xs()
                     .text_color(rgb(t.text_muted))
                     .truncate()
@@ -1533,12 +1535,12 @@ pub fn run_app(config: Config, stats: Stats) {
         let storage = JsonStorage::new(StoragePaths::resolve_default());
         let runtime = RuntimeHandle::start(config.clone(), stats.clone(), storage);
 
-        let bounds = Bounds::centered(None, size(px(480.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(520.0), px(610.0)), cx);
         let window_handle = cx
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(440.0), px(560.0))),
+                    window_min_size: Some(size(px(460.0), px(480.0))),
                     window_decorations: Some(WindowDecorations::Client),
                     titlebar: Some(TitlebarOptions {
                         title: Some("TrueLang".into()),

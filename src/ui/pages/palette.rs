@@ -49,8 +49,8 @@ const ACTIONS: [ActionDef; 12] = [
         id: "pal-act-layout",
         en: "Switch Layout",
         th: "สลับแป้นพิมพ์",
-        hint_en: "EN <-> TH",
-        hint_th: "EN <-> TH",
+        hint_en: "EN ↔ TH",
+        hint_th: "EN ↔ TH",
         action: PaletteAction::SwitchLayout,
     },
     ActionDef {
@@ -73,8 +73,8 @@ const ACTIONS: [ActionDef; 12] = [
         id: "pal-act-digits",
         en: "1↔๑ Digits",
         th: "1↔๑ ตัวเลข",
-        hint_en: "Thai <-> Arabic",
-        hint_th: "ไทย <-> อารบิก",
+        hint_en: "Thai ↔ Arabic",
+        hint_th: "ไทย ↔ อารบิก",
         action: PaletteAction::ToggleThaiDigits,
     },
     ActionDef {
@@ -268,7 +268,7 @@ fn render_live_conversion(
         LayoutId::EnUs
     };
     let converted = view.engine.convert(query, from, target);
-    let badge_label = format!("{} -> {}", from.short_code(), target.short_code());
+    let badge_label = format!("{} → {}", from.short_code(), target.short_code());
     let copy_value = converted.clone();
     let copied_notice = tr(lang, "Copied converted text", "คัดลอกข้อความที่แปลงแล้ว");
 

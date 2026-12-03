@@ -236,8 +236,8 @@ fn render_general_section(
             tr(lang, "Paired Thai layout", "แป้นพิมพ์ไทยที่จับคู่"),
             tr(
                 lang,
-                "Target Thai layout for EN <-> TH conversion",
-                "แป้นพิมพ์ไทยเป้าหมายสำหรับสลับ EN <-> TH",
+                "Target Thai layout for EN ↔ TH conversion",
+                "แป้นพิมพ์ไทยเป้าหมายสำหรับสลับ EN ↔ TH",
             ),
             render_thai_layout_pills(view.config.active_thai_layout, lang, t, cx),
             t,
@@ -521,7 +521,7 @@ fn render_hotkeys_section(
     if !conflicts.is_empty() {
         let pairs: Vec<String> = conflicts
             .iter()
-            .map(|(a, b)| format!("{} <-> {}", slot_label(a, lang), slot_label(b, lang)))
+            .map(|(a, b)| format!("{} ↔ {}", slot_label(a, lang), slot_label(b, lang)))
             .collect();
         panel = panel.child(
             div()
@@ -879,8 +879,8 @@ fn render_extra_smart_rules(
             ),
             tr(
                 lang,
-                "Normalize inverted casing like hELLO -> Hello",
-                "ปรับตัวอักษรกลับด้านอัตโนมัติ เช่น hELLO -> Hello",
+                "Normalize inverted casing like hELLO → Hello",
+                "ปรับตัวอักษรกลับด้านอัตโนมัติ เช่น hELLO → Hello",
             ),
             toggle_switch(
                 "set-capslock-toggle",

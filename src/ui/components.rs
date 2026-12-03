@@ -110,7 +110,7 @@ pub fn status_badge(label: impl Into<SharedString>, tone: StatusTone, t: ThemeTo
         .child(label.into())
 }
 
-/// Renders the warm amber-tinted live status pill (`Active · Auto` / `Active · Manual`) or muted `Paused` pill.
+/// Renders the warm amber-tinted live status pill (`Auto` / `Manual`) or muted `Paused` pill.
 #[must_use]
 pub fn live_status_pill(paused: bool, auto_switch: bool, lang: UiLanguage, t: ThemeTokens) -> Div {
     if paused {
@@ -121,24 +121,15 @@ pub fn live_status_pill(paused: bool, auto_switch: bool, lang: UiLanguage, t: Th
             .bg(rgb(t.bg_elevated))
             .border_1()
             .border_color(rgb(t.border_hairline))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+            .flex_shrink_0()
             .text_xs()
             .text_color(rgb(t.text_muted))
-            .child(
-                div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded(px(3.0))
-                    .bg(rgb(t.text_muted)),
-            )
-            .child(tr(lang, "Paused", "หยุดชั่วคราว"))
+            .child(tr(lang, "Paused", "พัก"))
     } else {
         let mode_label = if auto_switch {
-            tr(lang, "Active · Auto", "ทำงาน · อัตโนมัติ")
+            tr(lang, "Auto", "อัตโนมัติ")
         } else {
-            tr(lang, "Active · Manual", "ทำงาน · กำหนดเอง")
+            tr(lang, "Manual", "กำหนดเอง")
         };
         div()
             .px(px(8.0))
@@ -147,18 +138,9 @@ pub fn live_status_pill(paused: bool, auto_switch: bool, lang: UiLanguage, t: Th
             .bg(rgb(t.live_pill_bg()))
             .border_1()
             .border_color(rgb(t.live_pill_border()))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+            .flex_shrink_0()
             .text_xs()
             .text_color(rgb(t.live_pill_text()))
-            .child(
-                div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded(px(3.0))
-                    .bg(rgb(t.live_pill_text())),
-            )
             .child(mode_label)
     }
 }
@@ -369,7 +351,7 @@ pub fn segmented_bar(segments: &[SegmentItem], height: f32, t: ThemeTokens) -> D
 pub fn segmented_legend_2col(segments: &[SegmentItem], t: ThemeTokens) -> Div {
     let mut grid = div().w_full().flex().flex_col().gap(px(2.0));
     for pair in segments.chunks(2) {
-        let mut row = div().w_full().flex().items_center().gap(px(4.0));
+        let mut row = div().w_full().flex().items_center().gap(px(16.0));
         for seg in pair {
             row = row.child(
                 div()
@@ -625,7 +607,7 @@ pub fn window_control_button(
     let element_id: ElementId = id.into();
     div()
         .id(element_id)
-        .w(px(46.0))
+        .w(px(38.0))
         .h(px(36.0))
         .rounded_none()
         .flex()

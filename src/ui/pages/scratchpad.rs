@@ -158,7 +158,7 @@ fn render_samples_bar(
                                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                                     this.set_scratchpad_text(raw.to_owned(), cx);
                                 }))
-                                .child(format!("{raw}->{expected}"))
+                                .child(format!("{raw}→{expected}"))
                         }),
                 ),
         )

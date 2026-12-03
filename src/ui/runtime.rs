@@ -871,8 +871,8 @@ fn convert_word_by_shortcut(
         };
         if show_hud {
             platform.show_hud_at(
-                &format!("{} -> {}", from.short_code(), target.short_code()),
-                &format!("{word} -> {replacement}"),
+                &format!("{} → {}", from.short_code(), target.short_code()),
+                &format!("{word} → {replacement}"),
                 hud_position,
             );
         }
@@ -1105,7 +1105,7 @@ fn handle_paste_fix_hotkey(
         if config.show_floating_hud {
             platform.show_hud_at(
                 &format!(
-                    "{} -> {}",
+                    "{} → {}",
                     from_layout.short_code(),
                     target_layout.short_code()
                 ),
@@ -1177,7 +1177,7 @@ fn handle_selection_hotkey(
         }
         if config.show_floating_hud {
             platform.show_hud_at(
-                &format!("{} -> {}", from.short_code(), target_layout.short_code()),
+                &format!("{} → {}", from.short_code(), target_layout.short_code()),
                 "Selection converted",
                 config.hud_position,
             );
@@ -1244,7 +1244,7 @@ fn handle_undo_last_hotkey(
         if show_hud {
             platform.show_hud_at(
                 "Undone",
-                &format!("{} -> {}", last.converted, last.original),
+                &format!("{} → {}", last.converted, last.original),
                 hud_position,
             );
         }
@@ -1319,11 +1319,11 @@ fn apply_switch_decision(
                 if show_hud {
                     platform.show_hud_at(
                         &format!(
-                            "{} -> {}",
+                            "{} → {}",
                             from_layout.short_code(),
                             target_layout.short_code()
                         ),
-                        &format!("{original} -> {replacement}"),
+                        &format!("{original} → {replacement}"),
                         hud_position,
                     );
                 }
@@ -1402,7 +1402,7 @@ fn apply_expand_snippet(
         if show_hud {
             platform.show_hud_at(
                 "Snippet expanded",
-                &format!("{original} -> {expanded}"),
+                &format!("{original} → {expanded}"),
                 hud_position,
             );
         }
@@ -2176,7 +2176,7 @@ mod tests {
         assert_eq!(*platform.sound_count.lock().expect("sound"), 2);
         assert_eq!(
             platform.hud_messages.lock().expect("hud").last(),
-            Some(&(String::from("Undone"), String::from("สวัสดี -> l;ylfu")))
+            Some(&(String::from("Undone"), String::from("สวัสดี → l;ylfu")))
         );
 
         let guard = shared.lock().expect("shared");
@@ -2236,7 +2236,7 @@ mod tests {
         assert_eq!(*platform.sound_count.lock().expect("sound"), 1);
         assert_eq!(
             platform.hud_messages.lock().expect("hud").last(),
-            Some(&(String::from("EN -> TH-K"), String::from("l;y -> สวั")))
+            Some(&(String::from("EN → TH-K"), String::from("l;y → สวั")))
         );
 
         // Ctrl+Alt+Z Undo must restore "l;y" and switch layout back to EnUs.

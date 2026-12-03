@@ -131,7 +131,7 @@ fn render_history_table(
             &[
                 (tr(lang, "Src", "ที่มา"), Some(58.0)),
                 ("#", Some(32.0)),
-                (tr(lang, "Original -> Converted", "ต้นฉบับ -> ที่แปลงแล้ว"), None),
+                (tr(lang, "Original → Converted", "ต้นฉบับ → ที่แปลงแล้ว"), None),
                 (tr(lang, "Layout", "แป้นพิมพ์"), Some(64.0)),
                 (tr(lang, "Actions", "จัดการ"), Some(112.0)),
             ],
@@ -165,7 +165,7 @@ fn render_history_row(
         .iter()
         .any(|d| d.kind == DictionaryKind::Ignore && d.trigger == orig);
     let layout_pair = format!(
-        "{}->{}",
+        "{}→{}",
         ev.from_layout.short_code(),
         ev.to_layout.short_code()
     );
@@ -238,7 +238,7 @@ fn render_history_row(
                 .gap(px(2.0))
                 .overflow_hidden()
                 .child(div().text_xs().text_color(rgb(t.text_muted)).child(orig))
-                .child(div().text_xs().text_color(rgb(t.text_muted)).child("->"))
+                .child(div().text_xs().text_color(rgb(t.text_muted)).child("→"))
                 .child(
                     div()
                         .text_xs()

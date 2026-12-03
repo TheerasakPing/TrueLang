@@ -118,12 +118,12 @@ fn render_breakdown_card(view: &TrueLangView, t: ThemeTokens) -> AnyElement {
 
     let segments = vec![
         SegmentItem {
-            label: "EN -> TH".into(),
+            label: "EN → TH".into(),
             value: en_to_th,
             color: t.series_cobalt(),
         },
         SegmentItem {
-            label: "TH -> EN".into(),
+            label: "TH → EN".into(),
             value: th_to_en,
             color: t.series_emerald(),
         },
@@ -247,9 +247,9 @@ fn render_quick_toggles_row1(
     div()
         .flex()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(16.0))
         .child(quick_toggle_cell(
-            tr(lang, "Auto-Switch", "สลับอัตโนมัติ"),
+            tr(lang, "Auto-switch", "สลับอัตโนมัติ"),
             toggle_switch(
                 "overview-autoswitch-toggle",
                 view.config.auto_switch_enabled,
@@ -263,7 +263,7 @@ fn render_quick_toggles_row1(
             t,
         ))
         .child(quick_toggle_cell(
-            tr(lang, "Instant Mid-Word", "สลับทันทีกลางคำ"),
+            tr(lang, "Mid-word", "สลับกลางคำ"),
             toggle_switch(
                 "overview-midword-toggle",
                 view.config.smart_rules.instant_mid_word_switch,
@@ -292,13 +292,13 @@ fn render_quick_toggles_grid(
         .border_color(rgb(t.border_hairline))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(4.0))
         .child(render_quick_toggles_row1(view, t, cx))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(16.0))
                 .child(quick_toggle_cell(
                     "Space+BS",
                     toggle_switch(
@@ -334,8 +334,7 @@ fn render_quick_toggles_grid(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(4.0))
+                .gap(px(16.0))
                 .child(quick_toggle_cell(
                     tr(lang, "Floating HUD", "ป้ายลอย HUD"),
                     toggle_switch(
@@ -350,17 +349,21 @@ fn render_quick_toggles_grid(
                     ),
                     t,
                 ))
-                .child(div().flex_1().flex().justify_end().child(action_button(
-                    "overview-open-scratchpad",
-                    tr(lang, "Open Scratchpad ->", "เปิดกระดานทดลอง ->"),
-                    false,
+                .child(quick_toggle_cell(
+                    tr(lang, "IDE mode", "โหมด IDE"),
+                    toggle_switch(
+                        "overview-ide-toggle",
+                        view.config.smart_rules.ide_smart_mode,
+                        t,
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.config.smart_rules.ide_smart_mode =
+                                !this.config.smart_rules.ide_smart_mode;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                    ),
                     t,
-                    cx.listener(|this, _ev, _win, cx| {
-                        this.active_tab = NavTab::Workbench;
-                        this.workbench_tab = WorkbenchSubTab::Scratchpad;
-                        cx.notify();
-                    }),
-                ))),
+                )),
         )
         .into_any_element()
 }
@@ -389,14 +392,31 @@ fn render_engine_controls_card(
                     None,
                     t,
                 ))
-                .child(quiet_meta(
-                    format!(
-                        "{}: EN <-> {}",
-                        tr(lang, "Pair", "คู่ภาษา"),
-                        view.config.active_thai_layout.short_code()
-                    ),
-                    t,
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(quiet_meta(
+                            format!(
+                                "{}: EN ↔ {}",
+                                tr(lang, "Pair", "คู่ภาษา"),
+                                view.config.active_thai_layout.short_code()
+                            ),
+                            t,
+                        ))
+                        .child(action_button(
+                            "overview-open-scratchpad",
+                            tr(lang, "Scratchpad", "กระดานทดลอง"),
+                            false,
+                            t,
+                            cx.listener(|this, _ev, _win, cx| {
+                                this.active_tab = NavTab::Workbench;
+                                this.workbench_tab = WorkbenchSubTab::Scratchpad;
+                                cx.notify();
+                            }),
+                        )),
+                ),
         )
         .child(render_lexicon_coverage(en_lex, th_lex, lang, t))
         .child(render_quick_toggles_grid(view, t, cx))
@@ -453,7 +473,7 @@ fn render_recent_activity_card(
                 ))
                 .child(action_button(
                     "overview-view-history",
-                    tr(lang, "View all ->", "ดูทั้งหมด ->"),
+                    tr(lang, "View all", "ดูทั้งหมด"),
                     false,
                     t,
                     cx.listener(|this, _ev, _win, cx| {
@@ -540,7 +560,7 @@ fn render_recent_row(
                         .text_color(rgb(t.text_muted))
                         .child(ev.original.clone()),
                 )
-                .child(div().text_xs().text_color(rgb(t.text_muted)).child("->"))
+                .child(div().text_xs().text_color(rgb(t.text_muted)).child("→"))
                 .child(
                     div()
                         .text_xs()
